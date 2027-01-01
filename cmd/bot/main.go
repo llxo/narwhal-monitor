@@ -223,6 +223,7 @@ func main() {
 		sig := <-sigChan
 		log.Printf("[系统] 收到退出信号 (%v)，正在执行优雅停机...", sig)
 		cancel()
+		poller.Flush()
 		tgBot.Stop()
 		engine.Close()
 		if logWriter != nil {

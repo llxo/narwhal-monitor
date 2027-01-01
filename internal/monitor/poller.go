@@ -13,11 +13,13 @@ import (
 	"narwhal-monitor/internal/storage"
 )
 
-// CardTrackerProvider 接口供持久化时同步卡片追踪信息
+// CardTrackerProvider 接口供持久化时获取增量卡片变更
 type CardTrackerProvider interface {
-	SyncCards() (map[string]*storage.TrackedMachineMsg, bool)
-	GetCards() map[string]*storage.TrackedMachineMsg
+	TakeDirtyCards() (map[string]*storage.TrackedMachineMsg, []string, bool)
 }
+
+// stateLogCompactBytes 增量日志超过该大小后压缩为完整 state.json 快照
+const stateLogCompactBytes = 1 << 20
 
 // Poller 定时拉取并计算差分事件，内置限流保护
 type Poller struct {
@@ -30,6 +32,7 @@ type Poller struct {
 	eventHandler func(event Event)
 	isReady      bool
 	backoffUntil time.Time // 限速退避截止时间
+	stateDirty   bool      // 需要写入完整快照（冷启动或增量失败回退）
 }
 
 // SetCardProvider 设置卡片消息追踪提供器
@@ -87,6 +90,7 @@ func (p *Poller) Start(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
+			p.Flush()
 			log.Println("[监控] 收到停止信号，监控轮询已安全退出")
 			return
 		case <-ticker.C:
@@ -106,7 +110,7 @@ func (p *Poller) poll(ctx context.Context) {
 		return
 	}
 
-	stateDirty := false
+	var planDelta *storage.StateDelta
 
 	// 轮询官方套餐与库存
 	plans, err := p.client.GetPlans(ctx)
@@ -119,31 +123,79 @@ func (p *Poller) poll(ctx context.Context) {
 			log.Printf("[监控错误] 获取套餐失败: %v", err)
 		}
 	} else {
-		if p.diffPlans(plans) {
-			stateDirty = true
+		if changed, delta := p.diffPlans(plans); changed {
+			if delta == nil {
+				p.stateDirty = true
+			} else {
+				planDelta = delta
+			}
 		}
 	}
 
 	// 标记冷启动已完成，之后的变动均会触发真实通知推送
 	if !p.isReady {
 		p.isReady = true
-		stateDirty = true
+		p.stateDirty = true
 		log.Println("[监控] 初始数据快照建立完成，开始监听新事件推送...")
 	}
 
+	p.persistLocked(false, planDelta)
+}
+
+// persistLocked 持久化状态：正常追加小体积增量日志，冷启动/压缩/停机时写完整快照
+func (p *Poller) persistLocked(force bool, planDelta *storage.StateDelta) {
+	delta := planDelta
 	if p.cardProvider != nil {
-		if updatedCards, changed := p.cardProvider.SyncCards(); changed {
-			p.state.TrackedCards = updatedCards
-			stateDirty = true
+		if changed, deleted, ok := p.cardProvider.TakeDirtyCards(); ok {
+			for k, v := range changed {
+				p.state.TrackedCards[k] = v
+			}
+			for _, k := range deleted {
+				delete(p.state.TrackedCards, k)
+			}
+			if delta == nil {
+				delta = &storage.StateDelta{}
+			}
+			if len(changed) > 0 {
+				delta.Cards = changed
+			}
+			if len(deleted) > 0 {
+				delta.DeleteCards = deleted
+			}
 		}
 	}
 
-	// 仅在快照或卡片状态发生实质变动时才持久化写盘，杜绝高频深拷贝与无效磁盘 I/O
-	if stateDirty {
+	needSnapshot := p.stateDirty || (force && (p.store.StateLogSize() > 0 || !delta.IsEmpty()))
+	if needSnapshot {
 		if err := p.store.SaveState(p.state); err != nil {
-			log.Printf("[监控警告] 保存状态失败: %v", err)
+			p.stateDirty = true
+			log.Printf("[监控警告] 保存状态快照失败: %v", err)
+			return
+		}
+		p.stateDirty = false
+		return
+	}
+	if delta.IsEmpty() {
+		return
+	}
+
+	if err := p.store.AppendStateDelta(delta); err != nil {
+		p.stateDirty = true
+		log.Printf("[监控警告] 追加状态增量失败，将在下次轮询改为全量落盘: %v", err)
+		return
+	}
+	if p.store.StateLogSize() >= stateLogCompactBytes {
+		if err := p.store.SaveState(p.state); err != nil {
+			log.Printf("[监控警告] 压缩状态快照失败，继续使用增量日志: %v", err)
 		}
 	}
+}
+
+// Flush 立即将当前内存状态全量落盘并压缩增量日志，供优雅停机调用
+func (p *Poller) Flush() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.persistLocked(true, nil)
 }
 
 // stockWeight 统一衡量库存权重：售罄为 0，有限库存为其实际数量，StockUnlimited (-1) 视为极大值
@@ -165,7 +217,7 @@ type triggeredPlanInfo struct {
 	stock     int
 }
 
-func (p *Poller) diffPlans(plans []api.PublicPlan) bool {
+func (p *Poller) diffPlans(plans []api.PublicPlan) (bool, *storage.StateDelta) {
 	// 按机器归类所有公开套餐，供卡片展示同机器其他可选套餐
 	machinePlansMap := make(map[string][]api.PublicPlan, len(plans))
 	for _, plan := range plans {
@@ -183,7 +235,7 @@ func (p *Poller) diffPlans(plans []api.PublicPlan) bool {
 			p.state.PlanStocks[plan.ID] = currentStock
 			p.state.KnownPlanIDs[plan.ID] = true
 		}
-		return true
+		return true, nil
 	}
 
 	triggeredByMachine := make(map[string][]triggeredPlanInfo)
@@ -354,19 +406,27 @@ func (p *Poller) diffPlans(plans []api.PublicPlan) bool {
 	}
 
 	stateChanged := len(machineOrder) > 0
+	deltaStocks := make(map[string]int)
+	var deltaKnown []string
 	// 增量更新历史快照（保留未返回套餐的最后已知库存，杜绝网络抖动/下架重上架导致的虚假补货刷屏）
 	for _, plan := range plans {
 		currentStock := plan.NormalizedRemaining()
 		if oldStock, exists := p.state.PlanStocks[plan.ID]; !exists || oldStock != currentStock {
 			p.state.PlanStocks[plan.ID] = currentStock
+			deltaStocks[plan.ID] = currentStock
 			stateChanged = true
 		}
 		if !p.state.KnownPlanIDs[plan.ID] {
 			p.state.KnownPlanIDs[plan.ID] = true
+			deltaKnown = append(deltaKnown, plan.ID)
 			stateChanged = true
 		}
 	}
-	return stateChanged
+	var delta *storage.StateDelta
+	if len(deltaStocks) > 0 || len(deltaKnown) > 0 {
+		delta = &storage.StateDelta{PlanStocks: deltaStocks, KnownPlanIDs: deltaKnown}
+	}
+	return stateChanged, delta
 }
 
 func (p *Poller) emitEvent(evt Event) {

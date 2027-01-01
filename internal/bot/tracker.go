@@ -21,9 +21,10 @@ const (
 
 // CardTracker 跟踪各母机卡片在各个 Chat 中的发送记录，支撑动态编辑与智能分流
 type CardTracker struct {
-	mu    sync.RWMutex
-	cards map[string]*storage.TrackedMachineMsg // machineKey -> TrackedMachineMsg
-	dirty bool
+	mu          sync.RWMutex
+	cards       map[string]*storage.TrackedMachineMsg // machineKey -> TrackedMachineMsg
+	dirtyKeys   map[string]struct{}                   // 本次待增量落盘的卡片
+	deletedKeys map[string]struct{}                   // 本次待增量删除的卡片
 }
 
 // NewCardTracker 创建卡片消息生命周期跟踪器
@@ -32,9 +33,26 @@ func NewCardTracker(cards map[string]*storage.TrackedMachineMsg) *CardTracker {
 		cards = make(map[string]*storage.TrackedMachineMsg)
 	}
 	return &CardTracker{
-		cards: cards,
-		dirty: true,
+		cards:       cards,
+		dirtyKeys:   make(map[string]struct{}),
+		deletedKeys: make(map[string]struct{}),
 	}
+}
+
+func (t *CardTracker) markDirtyLocked(machineKey string) {
+	if t.dirtyKeys == nil {
+		t.dirtyKeys = make(map[string]struct{})
+	}
+	t.dirtyKeys[machineKey] = struct{}{}
+	delete(t.deletedKeys, machineKey)
+}
+
+func (t *CardTracker) markDeletedLocked(machineKey string) {
+	if t.deletedKeys == nil {
+		t.deletedKeys = make(map[string]struct{})
+	}
+	t.deletedKeys[machineKey] = struct{}{}
+	delete(t.dirtyKeys, machineKey)
 }
 
 // ShouldEdit 判断针对某母机与指定会话，当前是否应当编辑旧消息
@@ -166,7 +184,7 @@ func (t *CardTracker) RecordPush(machineKey string, chatID int64, msgID int, sto
 			card.PlanStocks[k] = v
 		}
 	}
-	t.dirty = true
+	t.markDirtyLocked(machineKey)
 }
 
 // RecordEdit 记录原地编辑旧消息
@@ -202,7 +220,7 @@ func (t *CardTracker) RecordEdit(machineKey string, chatID int64, stocks map[str
 			card.PlanStocks[k] = v
 		}
 	}
-	t.dirty = true
+	t.markDirtyLocked(machineKey)
 }
 
 // InvalidateMessage 当 Telegram 反馈消息不存在或已被删除时，清理该卡片记录
@@ -213,7 +231,7 @@ func (t *CardTracker) InvalidateMessage(machineKey string, chatID int64) {
 	card, ok := t.cards[machineKey]
 	if ok && card != nil && card.MsgIDs != nil {
 		delete(card.MsgIDs, chatID)
-		t.dirty = true
+		t.markDirtyLocked(machineKey)
 	}
 }
 
@@ -222,7 +240,7 @@ func (t *CardTracker) cleanExpiredLocked(maxAge time.Duration) {
 	for k, card := range t.cards {
 		if card == nil {
 			delete(t.cards, k)
-			t.dirty = true
+			t.markDeletedLocked(k)
 			continue
 		}
 		refTime := card.LastEditAt
@@ -231,7 +249,7 @@ func (t *CardTracker) cleanExpiredLocked(maxAge time.Duration) {
 		}
 		if !refTime.IsZero() && now.Sub(refTime) > maxAge {
 			delete(t.cards, k)
-			t.dirty = true
+			t.markDeletedLocked(k)
 		}
 	}
 }
@@ -243,51 +261,49 @@ func (t *CardTracker) CleanExpired(maxAge time.Duration) {
 	t.cleanExpiredLocked(maxAge)
 }
 
-func (t *CardTracker) copyCardsLocked() map[string]*storage.TrackedMachineMsg {
-	result := make(map[string]*storage.TrackedMachineMsg, len(t.cards))
-	for k, v := range t.cards {
-		if v == nil {
-			continue
-		}
-		item := &storage.TrackedMachineMsg{
-			MachineKey: v.MachineKey,
-			SentAt:     v.SentAt,
-			LastEditAt: v.LastEditAt,
-			SoldOutAt:  v.SoldOutAt,
-			IsSoldOut:  v.IsSoldOut,
-			MsgIDs:     make(map[int64]int, len(v.MsgIDs)),
-			PlanStocks: make(map[string]int, len(v.PlanStocks)),
-		}
-		for ck, cv := range v.MsgIDs {
-			item.MsgIDs[ck] = cv
-		}
-		for sk, sv := range v.PlanStocks {
-			item.PlanStocks[sk] = sv
-		}
-		result[k] = item
+func cloneTrackedCard(v *storage.TrackedMachineMsg) *storage.TrackedMachineMsg {
+	if v == nil {
+		return nil
 	}
-	return result
+	item := &storage.TrackedMachineMsg{
+		MachineKey: v.MachineKey,
+		SentAt:     v.SentAt,
+		LastEditAt: v.LastEditAt,
+		SoldOutAt:  v.SoldOutAt,
+		IsSoldOut:  v.IsSoldOut,
+		MsgIDs:     make(map[int64]int, len(v.MsgIDs)),
+		PlanStocks: make(map[string]int, len(v.PlanStocks)),
+	}
+	for ck, cv := range v.MsgIDs {
+		item.MsgIDs[ck] = cv
+	}
+	for sk, sv := range v.PlanStocks {
+		item.PlanStocks[sk] = sv
+	}
+	return item
 }
 
-// SyncCards 若自上次同步以来卡片状态发生过变动，则淘汰过期记录并返回全新深拷贝快照与 true；若无变动返回 nil 与 false (零分配)
-func (t *CardTracker) SyncCards() (map[string]*storage.TrackedMachineMsg, bool) {
+// TakeDirtyCards 淘汰过期记录并返回自上次同步以来发生变动的卡片深拷贝及被删除的卡片键；无变动返回 nil, nil, false
+func (t *CardTracker) TakeDirtyCards() (map[string]*storage.TrackedMachineMsg, []string, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
 	t.cleanExpiredLocked(MaxTrackedCardAge)
-
-	if !t.dirty {
-		return nil, false
+	if len(t.dirtyKeys) == 0 && len(t.deletedKeys) == 0 {
+		return nil, nil, false
 	}
-	t.dirty = false
-	return t.copyCardsLocked(), true
-}
 
-// GetCards 获取内部卡片快照供持久化（执行深拷贝，切断外部引用，杜绝并发 map 读写 panic）
-func (t *CardTracker) GetCards() map[string]*storage.TrackedMachineMsg {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-
-	t.cleanExpiredLocked(MaxTrackedCardAge)
-	return t.copyCardsLocked()
+	changed := make(map[string]*storage.TrackedMachineMsg, len(t.dirtyKeys))
+	for k := range t.dirtyKeys {
+		if card, ok := t.cards[k]; ok && card != nil {
+			changed[k] = cloneTrackedCard(card)
+		}
+	}
+	deleted := make([]string, 0, len(t.deletedKeys))
+	for k := range t.deletedKeys {
+		deleted = append(deleted, k)
+	}
+	t.dirtyKeys = make(map[string]struct{})
+	t.deletedKeys = make(map[string]struct{})
+	return changed, deleted, true
 }
