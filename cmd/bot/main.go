@@ -101,6 +101,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("[致命错误] 初始化存储模块失败: %v", err)
 	}
+	defer func() { _ = store.Close() }()
 
 	// 3. 初始化过滤规则引擎，绑定异步保存
 	engine := filter.NewEngine(func(chats map[int64]*filter.ChatConfig) {
@@ -232,6 +233,9 @@ func main() {
 		tgBot.Stop()
 		poller.Flush()
 		engine.Close()
+		if err := store.Close(); err != nil {
+			log.Printf("[存储警告] 关闭 bbolt 数据库失败: %v", err)
+		}
 		if logWriter != nil {
 			_ = logWriter.Close()
 		}

@@ -18,9 +18,6 @@ type CardTrackerProvider interface {
 	TakeDirtyCards() (map[string]*storage.TrackedMachineMsg, []string, bool)
 }
 
-// stateLogCompactBytes 增量日志超过该大小后压缩为完整 state.json 快照
-const stateLogCompactBytes = 1 << 20
-
 // Poller 定时拉取并计算差分事件，内置限流保护
 type Poller struct {
 	client       *api.Client
@@ -138,11 +135,11 @@ func (p *Poller) poll(ctx context.Context) {
 		log.Println("[监控] 初始数据快照建立完成，开始监听新事件推送...")
 	}
 
-	p.persistLocked(false, planDelta)
+	p.persistLocked(planDelta)
 }
 
-// persistLocked 持久化状态：正常追加小体积增量日志，冷启动/压缩/停机时写完整快照
-func (p *Poller) persistLocked(force bool, planDelta *storage.StateDelta) {
+// persistLocked 持久化状态：正常只写本次变化的键，冷启动/增量失败回退时写完整状态
+func (p *Poller) persistLocked(planDelta *storage.StateDelta) {
 	delta := planDelta
 	if p.cardProvider != nil {
 		if changed, deleted, ok := p.cardProvider.TakeDirtyCards(); ok {
@@ -164,11 +161,10 @@ func (p *Poller) persistLocked(force bool, planDelta *storage.StateDelta) {
 		}
 	}
 
-	needSnapshot := p.stateDirty || (force && (p.store.StateLogSize() > 0 || !delta.IsEmpty()))
-	if needSnapshot {
+	if p.stateDirty {
 		if err := p.store.SaveState(p.state); err != nil {
 			p.stateDirty = true
-			log.Printf("[监控警告] 保存状态快照失败: %v", err)
+			log.Printf("[监控警告] 保存完整状态失败: %v", err)
 			return
 		}
 		p.stateDirty = false
@@ -178,24 +174,17 @@ func (p *Poller) persistLocked(force bool, planDelta *storage.StateDelta) {
 		return
 	}
 
-	if err := p.store.AppendStateDelta(delta); err != nil {
+	if err := p.store.ApplyStateDelta(delta); err != nil {
 		p.stateDirty = true
-		log.Printf("[监控警告] 追加状态增量失败，将在下次轮询改为全量落盘: %v", err)
-		return
-	}
-	if p.store.StateLogSize() >= stateLogCompactBytes {
-		if err := p.store.SaveState(p.state); err != nil {
-			p.stateDirty = true
-			log.Printf("[监控警告] 压缩状态快照失败，将在下次轮询改为全量落盘: %v", err)
-		}
+		log.Printf("[监控警告] 写入状态增量失败，将在下次轮询改为全量落盘: %v", err)
 	}
 }
 
-// Flush 立即将当前内存状态全量落盘并压缩增量日志，供优雅停机调用
+// Flush 立即持久化尚未落盘的卡片增量或失败回退的完整状态，供优雅停机调用
 func (p *Poller) Flush() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.persistLocked(true, nil)
+	p.persistLocked(nil)
 }
 
 // stockWeight 统一衡量库存权重：售罄为 0，有限库存为其实际数量，StockUnlimited (-1) 视为极大值
