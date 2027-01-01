@@ -196,6 +196,7 @@ func main() {
 	poller, err := monitor.NewPoller(
 		apiClient,
 		store,
+		stat,
 		time.Duration(cfg.Monitor.PollIntervalSeconds)*time.Second,
 		func(evt monitor.Event) {
 			tgBot.DispatchEvent(evt)

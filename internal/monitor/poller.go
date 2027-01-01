@@ -40,20 +40,14 @@ func (p *Poller) SetCardProvider(provider CardTrackerProvider) {
 }
 
 // NewPoller 创建监控轮询器
-func NewPoller(client *api.Client, store *storage.Store, interval time.Duration, onEvent func(event Event)) (*Poller, error) {
+func NewPoller(client *api.Client, store *storage.Store, state *storage.MonitorState, interval time.Duration, onEvent func(event Event)) (*Poller, error) {
 	if interval < 12*time.Second {
 		// 平台 /plans 接口限速 10次/分，强制保证安全间隔
 		interval = 15 * time.Second
 	}
 
-	state, err := store.LoadState()
-	if err != nil {
-		log.Printf("[警告] 加载上次监控状态失败，将初始化新状态: %v", err)
-		state = &storage.MonitorState{
-			PlanStocks:   make(map[string]int),
-			KnownPlanIDs: make(map[string]bool),
-			TrackedCards: make(map[string]*storage.TrackedMachineMsg),
-		}
+	if state == nil {
+		state = &storage.MonitorState{}
 	}
 	if state.PlanStocks == nil {
 		state.PlanStocks = make(map[string]int)

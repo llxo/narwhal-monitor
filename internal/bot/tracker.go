@@ -55,13 +55,17 @@ func cardRefTime(card *storage.TrackedMachineMsg) (time.Time, bool) {
 	if card == nil {
 		return time.Time{}, false
 	}
+	var ref time.Time
 	if !card.LastEditAt.IsZero() {
-		return card.LastEditAt, true
+		ref = card.LastEditAt
 	}
-	if !card.SentAt.IsZero() {
-		return card.SentAt, true
+	if !card.SentAt.IsZero() && (ref.IsZero() || card.SentAt.After(ref)) {
+		ref = card.SentAt
 	}
-	return time.Time{}, false
+	if ref.IsZero() {
+		return time.Time{}, false
+	}
+	return ref, true
 }
 
 // CardTracker 跟踪各母机卡片在各个 Chat 中的发送记录，支撑动态编辑与智能分流
@@ -80,18 +84,19 @@ func NewCardTracker(cards map[string]*storage.TrackedMachineMsg) *CardTracker {
 		cards = make(map[string]*storage.TrackedMachineMsg)
 	}
 	t := &CardTracker{
-		cards:       cards,
+		cards:       make(map[string]*storage.TrackedMachineMsg, len(cards)),
 		dirtyKeys:   make(map[string]struct{}),
 		deletedKeys: make(map[string]struct{}),
 		refIndex:    make(map[string]*cardRefEntry),
 	}
 	for k, card := range cards {
 		if card == nil {
-			delete(cards, k)
 			t.markDeletedLocked(k)
 			continue
 		}
-		if ref, ok := cardRefTime(card); ok {
+		cloned := cloneTrackedCard(card)
+		t.cards[k] = cloned
+		if ref, ok := cardRefTime(cloned); ok {
 			e := &cardRefEntry{key: k, refTime: ref, index: len(t.refHeap)}
 			t.refHeap = append(t.refHeap, e)
 			t.refIndex[k] = e
