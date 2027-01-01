@@ -89,26 +89,10 @@ func NewBot(cfg Config, engine *filter.Engine, apiClient *api.Client) (*Bot, err
 		log.Println("[Bot] 官方全员默认命令菜单已成功向 Telegram 注册！")
 	}
 
-	// 2. 为单一超级管理员注册专属特权菜单 (包含 /admin, /user, /guest, /check, /status, /broadcast)
+	// 2. 为单一超级管理员注册专属特权菜单 (公共命令 + /admin /check /status /user /broadcast)
 	if cfg.AdminID != 0 {
-		adminCommands := []tele.Command{
-			{Text: "start", Description: "开启监控向导与欢迎信息"},
-			{Text: "menu", Description: "打开交互式过滤菜单面板"},
-			{Text: "bw", Description: "设置带宽过滤门槛"},
-			{Text: "filter", Description: "查看或配置高级正则过滤规则"},
-			{Text: "sub", Description: "切换推送通知 (开启/暂停)"},
-			{Text: "mute", Description: "开启临时免打扰 (/mute 1h)"},
-			{Text: "id", Description: "查看当前会话的 Chat ID"},
-			{Text: "help", Description: "查看命令语法与使用教程"},
-			{Text: "admin", Description: "👑 [管理] 打开管理员控制面板"},
-			{Text: "check", Description: "👑 [管理] 查询当前在售库存与命中"},
-			{Text: "status", Description: "👑 [管理] 查看系统运行状态"},
-			{Text: "user", Description: "👑 [管理] 白名单授权管理"},
-			{Text: "guest", Description: "👑 [管理] 游客模式设置"},
-			{Text: "broadcast", Description: "👑 [管理] 向全员群发系统维护广播"},
-		}
 		scope := tele.CommandScope{Type: tele.CommandScopeChat, ChatID: cfg.AdminID}
-		if err := b.SetCommands(adminCommands, scope); err != nil {
+		if err := b.SetCommands(adminMenuCommands, scope); err != nil {
 			log.Printf("[Bot提示] 管理员 %d 专属特权菜单初始化登记: %v", cfg.AdminID, err)
 		} else {
 			log.Printf("[Bot] 已成功向 Telegram 为超级管理员 %d 注册专属特权命令菜单！", cfg.AdminID)
@@ -320,17 +304,9 @@ func (b *Bot) SendStartupNotify(adminID int64, interval int) {
 	if adminID == 0 {
 		return
 	}
-	msg := fmt.Sprintf(`<h3>🟢 Narwhal Monitor Bot 已启动上线</h3>
-<table><tr><th>项目</th><th>状态</th></tr>
-<tr><td>运行状态</td><td>正常监听中</td></tr>
-<tr><td>轮询周期</td><td>每 %d 秒扫描一次</td></tr>
-<tr><td>超级管理员</td><td><code>%d</code>（您自身）</td></tr></table>
-<details><summary>🛠️ 快捷指令</summary><ul>
-<li><code>/check</code> - 立即获取当前各地区实时库存</li>
-<li><code>/menu</code> - 快速定制地区与限价</li>
-<li><code>/admin</code> - 打开管理员控制中心</li>
-</ul></details>
-<p><i>💡 监控已就绪，有符合偏好的补货将在此第一时间推送！</i></p>`, interval, adminID)
+	msg := fmt.Sprintf(`<h3>🟢 Narwhal Monitor 已启动</h3>
+<p>轮询: %d 秒</p>
+<p>管理员: <code>%d</code></p>`, interval, adminID)
 
 	_, err := b.teleBot.Send(&tele.Chat{ID: adminID}, &tele.InputRichMessage{HTML: msg})
 	if err != nil {

@@ -2,6 +2,7 @@ package filter
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -10,18 +11,19 @@ import (
 // ChatConfig 保存单个 Chat 的订阅配置与过滤规则
 type ChatConfig struct {
 	ChatID        int64           `json:"chat_id"`
-	IsAdmin       bool            `json:"is_admin,omitempty"`// 是否是超级管理员会话
-	Remark        string          `json:"remark,omitempty"` // 用户或群组备注说明
-	Authorized    bool            `json:"authorized"`       // 是否已获得白名单授权
-	IsGuest       bool            `json:"is_guest,omitempty"` // 是否是游客用户
-	Subscribed    bool            `json:"subscribed"`       // 是否开启通知
-	MutedUntil    time.Time       `json:"muted_until"`      // 静音截至时间
-	QuickRegions  []string        `json:"quick_regions"`    // 内联菜单选中的快速地区白名单（空表示全选）
-	QuickMaxPrice float64         `json:"quick_max_price"`  // 内联菜单选中的快速限价（<=0 表示不限）
+	IsAdmin       bool            `json:"is_admin,omitempty"`      // 是否是超级管理员会话
+	Remark        string          `json:"remark,omitempty"`        // 用户或群组备注说明
+	Authorized    bool            `json:"authorized"`              // 是否已获得白名单授权
+	IsGuest       bool            `json:"is_guest,omitempty"`      // 是否是游客用户
+	JoinedAt      time.Time       `json:"joined_at,omitempty"`     // 加入白名单或游客的时间
+	Subscribed    bool            `json:"subscribed"`              // 是否开启通知
+	MutedUntil    time.Time       `json:"muted_until"`             // 静音截至时间
+	QuickRegions  []string        `json:"quick_regions"`           // 内联菜单选中的快速地区白名单（空表示全选）
+	QuickMaxPrice float64         `json:"quick_max_price"`         // 内联菜单选中的快速限价（<=0 表示不限）
 	MinBandwidth  int             `json:"min_bandwidth,omitempty"` // 带宽下限 (Mbps, <=0 表示不限)
 	MaxBandwidth  int             `json:"max_bandwidth,omitempty"` // 带宽上限 (Mbps, <=0 表示不限)
-	Rules         []Rule          `json:"rules"`            // 高级过滤规则列表
-	compiledRules []*CompiledRule `json:"-"`                // 内存中已预编译规则缓存
+	Rules         []Rule          `json:"rules"`                   // 高级过滤规则列表
+	compiledRules []*CompiledRule `json:"-"`                       // 内存中已预编译规则缓存
 }
 
 // Engine 是多用户并发安全的高性能过滤规则引擎
@@ -138,6 +140,9 @@ func (e *Engine) EnsureChatSubscribed(chatID int64) {
 	if cfg == nil {
 		cfg = e.getOrCreateChatLocked(chatID)
 		cfg.Authorized = true
+		if cfg.JoinedAt.IsZero() {
+			cfg.JoinedAt = time.Now()
+		}
 	}
 	if !cfg.Subscribed {
 		cfg.Subscribed = true
@@ -154,6 +159,9 @@ func (e *Engine) SetAdminID(adminID int64) {
 	if adminID != 0 {
 		cfg := e.getOrCreateChatLocked(adminID)
 		cfg.Authorized = true
+		if cfg.JoinedAt.IsZero() {
+			cfg.JoinedAt = time.Now()
+		}
 		if cfg.Remark == "" {
 			cfg.Remark = "超级管理员"
 		}
@@ -187,6 +195,9 @@ func (e *Engine) AuthorizeChat(chatID int64, remark string) *ChatConfig {
 
 	cfg := e.getOrCreateChatLocked(chatID)
 	cfg.Authorized = true
+	if cfg.JoinedAt.IsZero() {
+		cfg.JoinedAt = time.Now()
+	}
 	if remark != "" {
 		cfg.Remark = remark
 	}
@@ -210,6 +221,7 @@ func (e *Engine) RevokeChat(chatID int64) bool {
 	cfg.Authorized = false
 	cfg.IsGuest = false
 	cfg.Subscribed = false
+	cfg.JoinedAt = time.Time{}
 	e.notifySaveLocked()
 	return true
 }
@@ -230,7 +242,35 @@ func (e *Engine) GetAllAuthorizedChats() []ChatConfig {
 			list = append(list, copyCfg)
 		}
 	}
+	sort.Slice(list, func(i, j int) bool {
+		ri := authorizedRank(list[i], e.adminID)
+		rj := authorizedRank(list[j], e.adminID)
+		if ri != rj {
+			return ri < rj
+		}
+		return joinedAtLess(list[i].JoinedAt, list[j].JoinedAt, list[i].ChatID, list[j].ChatID)
+	})
 	return list
+}
+
+func authorizedRank(cfg ChatConfig, adminID int64) int {
+	if cfg.IsAdmin || (adminID != 0 && cfg.ChatID == adminID) {
+		return 0
+	}
+	if cfg.ChatID < 0 {
+		return 1
+	}
+	return 2
+}
+
+func joinedAtLess(a, b time.Time, aID, bID int64) bool {
+	if a.IsZero() != b.IsZero() {
+		return a.IsZero()
+	}
+	if !a.Equal(b) {
+		return a.Before(b)
+	}
+	return aID < bID
 }
 
 // AddRule 动态添加一条过滤规则，实时生效并持久化
@@ -738,6 +778,9 @@ func (e *Engine) RegisterGuest(chatID int64, remark string) (*ChatConfig, bool, 
 
 	cfg.IsGuest = true
 	cfg.Subscribed = true
+	if cfg.JoinedAt.IsZero() {
+		cfg.JoinedAt = time.Now()
+	}
 	if remark != "" {
 		cfg.Remark = remark
 	}
@@ -756,6 +799,7 @@ func (e *Engine) UnregisterGuest(chatID int64) bool {
 	}
 	cfg.IsGuest = false
 	cfg.Subscribed = false
+	cfg.JoinedAt = time.Time{}
 	e.notifySaveLocked()
 	return true
 }
@@ -807,6 +851,9 @@ func (e *Engine) GetAllGuestChats() []*ChatConfig {
 			list = append(list, &copyItem)
 		}
 	}
+	sort.Slice(list, func(i, j int) bool {
+		return joinedAtLess(list[i].JoinedAt, list[j].JoinedAt, list[i].ChatID, list[j].ChatID)
+	})
 	return list
 }
 

@@ -178,7 +178,7 @@ func (h *Handler) HandleSub(c tele.Context) error {
 		} else if action == "off" || action == "false" || action == "disable" || action == "0" {
 			newSub = false
 		} else {
-			return h.replyAutoDelete(c, "💡 <b>用法提示:</b>\n• 直接发送 <code>/sub</code> 即可快速切换开启/暂停\n• 亦可指定状态: <code>/sub on</code> | <code>/sub off</code>", tele.ModeHTML)
+			return h.replyAutoDelete(c, "💡 <b>用法提示:</b>\n• 直接发送 /sub 即可快速切换开启/暂停\n• 亦可指定状态: <code>/sub on</code> | <code>/sub off</code>", tele.ModeHTML)
 		}
 	}
 

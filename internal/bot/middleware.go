@@ -199,7 +199,7 @@ func (h *Handler) RequireMember(next tele.HandlerFunc) tele.HandlerFunc {
 
 		tipStr := "💡 <i>如需使用，请将上方 ID 复制发送给管理员申请开通权限。</i>"
 		if h.engine.IsGuestModeEnabled() {
-			tipStr = "💡 <i>当前系统已开放游客体验！可直接输入 <code>/register</code> 一键登记为游客，免费接收全量补货推送。</i>"
+			tipStr = "💡 <i>当前系统已开放游客体验！可直接输入 /register 一键登记为游客，免费接收全量补货推送。</i>"
 		}
 
 		text := fmt.Sprintf("⛔ <b>【未授权访问】</b>\n\n"+
