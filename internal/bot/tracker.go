@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"container/heap"
 	"sync"
 	"time"
 
@@ -19,12 +20,58 @@ const (
 	MaxTrackedCardAge = 36 * time.Hour
 )
 
+// cardRefEntry 是按最近活动时间排序的最小堆条目
+type cardRefEntry struct {
+	key     string
+	refTime time.Time
+	index   int
+}
+
+type cardRefHeap []*cardRefEntry
+
+func (h cardRefHeap) Len() int           { return len(h) }
+func (h cardRefHeap) Less(i, j int) bool { return h[i].refTime.Before(h[j].refTime) }
+func (h cardRefHeap) Swap(i, j int) {
+	h[i], h[j] = h[j], h[i]
+	h[i].index = i
+	h[j].index = j
+}
+func (h *cardRefHeap) Push(x any) {
+	e := x.(*cardRefEntry)
+	e.index = len(*h)
+	*h = append(*h, e)
+}
+func (h *cardRefHeap) Pop() any {
+	old := *h
+	n := len(old)
+	e := old[n-1]
+	old[n-1] = nil
+	e.index = -1
+	*h = old[:n-1]
+	return e
+}
+
+func cardRefTime(card *storage.TrackedMachineMsg) (time.Time, bool) {
+	if card == nil {
+		return time.Time{}, false
+	}
+	if !card.LastEditAt.IsZero() {
+		return card.LastEditAt, true
+	}
+	if !card.SentAt.IsZero() {
+		return card.SentAt, true
+	}
+	return time.Time{}, false
+}
+
 // CardTracker 跟踪各母机卡片在各个 Chat 中的发送记录，支撑动态编辑与智能分流
 type CardTracker struct {
 	mu          sync.RWMutex
 	cards       map[string]*storage.TrackedMachineMsg // machineKey -> TrackedMachineMsg
 	dirtyKeys   map[string]struct{}                   // 本次待增量落盘的卡片
 	deletedKeys map[string]struct{}                   // 本次待增量删除的卡片
+	refHeap     cardRefHeap                           // 按最近活动时间维护的最小堆
+	refIndex    map[string]*cardRefEntry              // machineKey -> 堆条目，供 O(log n) 更新时间
 }
 
 // NewCardTracker 创建卡片消息生命周期跟踪器
@@ -32,11 +79,44 @@ func NewCardTracker(cards map[string]*storage.TrackedMachineMsg) *CardTracker {
 	if cards == nil {
 		cards = make(map[string]*storage.TrackedMachineMsg)
 	}
-	return &CardTracker{
+	t := &CardTracker{
 		cards:       cards,
 		dirtyKeys:   make(map[string]struct{}),
 		deletedKeys: make(map[string]struct{}),
+		refIndex:    make(map[string]*cardRefEntry),
 	}
+	for k, card := range cards {
+		if card == nil {
+			delete(cards, k)
+			t.markDeletedLocked(k)
+			continue
+		}
+		if ref, ok := cardRefTime(card); ok {
+			e := &cardRefEntry{key: k, refTime: ref, index: len(t.refHeap)}
+			t.refHeap = append(t.refHeap, e)
+			t.refIndex[k] = e
+		}
+	}
+	heap.Init(&t.refHeap)
+	return t
+}
+
+func (t *CardTracker) updateRefTimeLocked(machineKey string, card *storage.TrackedMachineMsg) {
+	ref, ok := cardRefTime(card)
+	if !ok {
+		return
+	}
+	if t.refIndex == nil {
+		t.refIndex = make(map[string]*cardRefEntry)
+	}
+	if e, exists := t.refIndex[machineKey]; exists {
+		e.refTime = ref
+		heap.Fix(&t.refHeap, e.index)
+		return
+	}
+	e := &cardRefEntry{key: machineKey, refTime: ref}
+	heap.Push(&t.refHeap, e)
+	t.refIndex[machineKey] = e
 }
 
 func (t *CardTracker) markDirtyLocked(machineKey string) {
@@ -184,6 +264,7 @@ func (t *CardTracker) RecordPush(machineKey string, chatID int64, msgID int, sto
 			card.PlanStocks[k] = v
 		}
 	}
+	t.updateRefTimeLocked(machineKey, card)
 	t.markDirtyLocked(machineKey)
 }
 
@@ -220,6 +301,7 @@ func (t *CardTracker) RecordEdit(machineKey string, chatID int64, stocks map[str
 			card.PlanStocks[k] = v
 		}
 	}
+	t.updateRefTimeLocked(machineKey, card)
 	t.markDirtyLocked(machineKey)
 }
 
@@ -237,19 +319,25 @@ func (t *CardTracker) InvalidateMessage(machineKey string, chatID int64) {
 
 func (t *CardTracker) cleanExpiredLocked(maxAge time.Duration) {
 	now := time.Now()
-	for k, card := range t.cards {
-		if card == nil {
-			delete(t.cards, k)
-			t.markDeletedLocked(k)
+	for len(t.refHeap) > 0 {
+		entry := t.refHeap[0]
+		if now.Sub(entry.refTime) <= maxAge {
+			break
+		}
+		heap.Pop(&t.refHeap)
+		delete(t.refIndex, entry.key)
+
+		card, ok := t.cards[entry.key]
+		if !ok {
 			continue
 		}
-		refTime := card.LastEditAt
-		if refTime.IsZero() {
-			refTime = card.SentAt
-		}
-		if !refTime.IsZero() && now.Sub(refTime) > maxAge {
-			delete(t.cards, k)
-			t.markDeletedLocked(k)
+		ref, hasRef := cardRefTime(card)
+		if !hasRef || now.Sub(ref) > maxAge {
+			delete(t.cards, entry.key)
+			t.markDeletedLocked(entry.key)
+		} else {
+			// 防御性兜底：若时间戳已更新但堆未同步，则重新入堆
+			t.updateRefTimeLocked(entry.key, card)
 		}
 	}
 }
