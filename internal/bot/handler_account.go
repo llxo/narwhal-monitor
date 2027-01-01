@@ -29,7 +29,7 @@ func (h *Handler) HandleRegister(c tele.Context) error {
 
 	// 1. 若是超级管理员
 	if h.isAdmin(c) {
-		return c.Send("👑 您是【超级管理员】，已拥有全量最高监控权限，无需登记为游客。", tele.ModeHTML)
+		return sendRichNotice(c, "👑 您是<b>超级管理员</b>，已拥有全量最高监控权限，无需登记为游客。")
 	}
 
 	// 2. 若是正式白名单
@@ -82,14 +82,16 @@ func (h *Handler) HandleRegister(c tele.Context) error {
 			if maxGuests > 0 {
 				limitDesc = fmt.Sprintf("%d人", maxGuests)
 			}
-			adminNotify := fmt.Sprintf("🔔 <b>【新游客注册通知】</b>\n\n"+
-				"• <b>用户 ID:</b> <code>%d</code> (@%s)\n"+
-				"• <b>当前游客:</b> <b>%d</b> 人 (配额: %s)\n\n"+
-				"<b>🛠️ 快捷管理指令:</b>\n"+
-				"• 一键转正: <code>/user upgrade %d</code>\n"+
-				"• 移除游客: <code>/user del %d</code>",
+			adminNotify := fmt.Sprintf("<h3>🔔 新游客注册通知</h3>"+
+				"<table><tr><th>项目</th><th>信息</th></tr>"+
+				"<tr><td>用户 ID</td><td><code>%d</code> (@%s)</td></tr>"+
+				"<tr><td>当前游客</td><td><b>%d</b> 人（配额: %s）</td></tr></table>"+
+				"<details><summary>🛠️ 快捷管理指令</summary><ul>"+
+				"<li>一键转正: <code>/user upgrade %d</code></li>"+
+				"<li>移除游客: <code>/user del %d</code></li>"+
+				"</ul></details>",
 				chatID, html.EscapeString(userRemark), guestCount, limitDesc, chatID, chatID)
-			_, _ = c.Bot().Send(&tele.Chat{ID: h.adminID}, adminNotify, tele.ModeHTML)
+			_ = sendRichTo(c.Bot(), &tele.Chat{ID: h.adminID}, adminNotify)
 		}()
 	}
 
@@ -125,7 +127,7 @@ func (h *Handler) HandleGuest(c tele.Context) error {
 					limitStr = fmt.Sprintf("%d 人", num)
 				}
 				log.Printf("[系统配置] 管理员 %d 调整游客名额上限为: %s", senderID, limitStr)
-				return c.Send(fmt.Sprintf("✅ <b>游客限制名额已更新为:</b> <code>%s</code>", limitStr), tele.ModeHTML)
+				return sendRichNotice(c, fmt.Sprintf("✅ <b>游客限制名额已更新为:</b> <code>%s</code>", limitStr))
 			}
 
 			// 1.2 /guest limit <数字>
@@ -136,11 +138,11 @@ func (h *Handler) HandleGuest(c tele.Context) error {
 					if limit > 0 {
 						limitStr = fmt.Sprintf("%d 人", limit)
 					}
-					return c.Send(fmt.Sprintf("当前游客名额限制: <b>%s</b>\n用法: <code>/guest limit 20</code> (0为不限制)", limitStr), tele.ModeHTML)
+					return sendRich(c, fmt.Sprintf("<p>当前游客名额限制: <b>%s</b></p><p>用法: <code>/guest limit 20</code>（0 为不限制）</p>", limitStr))
 				}
 				num, err := strconv.Atoi(args[2])
 				if err != nil || num < 0 {
-					return c.Send("❌ 限制人数必须为 ≥ 0 的整数", tele.ModeHTML)
+					return sendRichNotice(c, "❌ 限制人数必须为 ≥ 0 的整数")
 				}
 				h.engine.SetMaxGuests(num)
 				limitStr := "不限制"
@@ -148,21 +150,21 @@ func (h *Handler) HandleGuest(c tele.Context) error {
 					limitStr = fmt.Sprintf("%d 人", num)
 				}
 				log.Printf("[系统配置] 管理员 %d 调整游客名额上限为: %s", senderID, limitStr)
-				return c.Send(fmt.Sprintf("✅ <b>游客限制名额已更新为:</b> <code>%s</code>", limitStr), tele.ModeHTML)
+				return sendRichNotice(c, fmt.Sprintf("✅ <b>游客限制名额已更新为:</b> <code>%s</code>", limitStr))
 			}
 
 			// 1.3 /guest on | open
 			if sub == "on" || sub == "open" {
 				h.engine.SetGuestModeEnabled(true)
 				log.Printf("[系统配置] 管理员 %d 开启游客模式", senderID)
-				return c.Send("✅ <b>游客模式已开启</b>，外部用户可通过 /register 自由注册。", tele.ModeHTML)
+				return sendRichNotice(c, "✅ <b>游客模式已开启</b>，外部用户可通过 /register 自由注册。")
 			}
 
 			// 1.4 /guest off | close
 			if sub == "off" || sub == "close" {
 				h.engine.SetGuestModeEnabled(false)
 				log.Printf("[系统配置] 管理员 %d 关闭游客模式", senderID)
-				return c.Send("🛑 <b>游客模式已关闭</b>，已停止接收新游客注册。", tele.ModeHTML)
+				return sendRichNotice(c, "🛑 <b>游客模式已关闭</b>，已停止接收新游客注册。")
 			}
 
 			// 1.5 /guest list | guests (查看游客列表)
@@ -173,47 +175,17 @@ func (h *Handler) HandleGuest(c tele.Context) error {
 
 		// 管理员无参数输入 /guest 时，展示精美的【游客模式配置面板】与状态概览
 		guestMode := h.engine.IsGuestModeEnabled()
-		guestStatus := "🔴 已关闭 (暂停新用户登记)"
-		if guestMode {
-			guestStatus = "🟢 已开启 (对外开放体验)"
-		}
 		maxGuests := h.engine.GetMaxGuests()
-		limitStr := "不限名额"
-		if maxGuests > 0 {
-			limitStr = fmt.Sprintf("%d 人", maxGuests)
-		}
 		guestCount := h.engine.GetGuestCount()
-
-		remainingStr := "充足"
-		if maxGuests > 0 {
-			rem := maxGuests - guestCount
-			if rem <= 0 {
-				remainingStr = "已爆满 (0 人)"
-			} else {
-				remainingStr = fmt.Sprintf("剩余 %d 个", rem)
-			}
-		}
-
-		adminPanelText := fmt.Sprintf("🌐 <b>【Narwhal Monitor 游客模式管理中心】</b>\n\n"+
-			"• <b>通道开关:</b> %s\n"+
-			"• <b>名额上限:</b> <b>%s</b>\n"+
-			"• <b>活跃游客:</b> <b>%d</b> 人 (%s)\n\n"+
-			"<b>🛠️ 管理指令速查:</b>\n"+
-			"• <code>/guest on</code> - 开启游客体验注册通道\n"+
-			"• <code>/guest off</code> - 关闭游客体验注册通道\n"+
-			"• <code>/guest limit 20</code> - 设置限制名额 (0为不限)\n"+
-			"• <code>/user upgrade 123456789</code> - 一键转为正式白名单\n"+
-			"• <code>/user del 123456789</code> - 移除游客并停用推送\n\n"+
-			"<i>💡 您可以直接点击下方快捷按钮进行操作：</i>",
-			guestStatus, limitStr, guestCount, remainingStr)
+		adminPanelText := renderGuestAdminPanelRich(guestMode, maxGuests, guestCount)
 
 		menu := &tele.ReplyMarkup{}
-		btnToggle := menu.Data("🌐 切换开关状态", "btn_admin_toggle_guest")
+		btnToggle := menu.Data("🌐 切换开关状态", "btn_guest_toggle")
 		btnList := menu.Data("👥 查看游客列表", "btn_admin_guests")
 		menu.Inline(
 			menu.Row(btnToggle, btnList),
 		)
-		return c.Send(adminPanelText, menu, tele.ModeHTML)
+		return sendRich(c, adminPanelText, menu)
 	}
 
 	// ==========================================
@@ -281,32 +253,31 @@ func (h *Handler) HandleGuest(c tele.Context) error {
 // HandleUser 管理员专属白名单用户管理指令
 func (h *Handler) HandleUser(c tele.Context) error {
 	if c.Chat().Type != tele.ChatPrivate {
-		return c.Send("⚠️ 白名单管理指令包含用户隐私，仅限在与 Bot 的私聊中执行。")
+		return sendRichNotice(c, "⚠️ 白名单管理指令包含用户隐私，仅限在与 Bot 的私聊中执行。")
 	}
 
 	args := getCommandArgs(c)
 	if len(args) <= 1 {
-		usage := `📖 <b>【用户与权限管理指南】</b> (超级管理员专属)
-
-• <code>/user add 123456789 张三</code> - 授权新用户并激活订阅
-• <code>/user upgrade 123456789</code> - 将游客一键转为正式白名单
-• <code>/user downgrade 123456789</code> - 将正式白名单降级为游客
-• <code>/user del 123456789</code> - 移除白名单或游客并停用推送
-• <code>/user list</code> - 查看当前正式白名单列表
-• <code>/user guests</code> - 查看当前所有游客白名单列表
-• <code>/guest limit 20</code> - 设置游客名额限制数 (0为不限)`
-		return c.Send(usage, tele.ModeHTML)
+		usage := `<h3>📖 用户与权限管理指南</h3><p>超级管理员专属</p><ul>
+<li><code>/user add 123456789 张三</code> - 授权新用户并激活订阅</li>
+<li><code>/user upgrade 123456789</code> - 将游客一键转为正式白名单</li>
+<li><code>/user downgrade 123456789</code> - 将正式白名单降级为游客</li>
+<li><code>/user del 123456789</code> - 移除白名单或游客并停用推送</li>
+<li><code>/user list</code> - 查看当前正式白名单列表</li>
+<li><code>/user guests</code> - 查看当前所有游客白名单列表</li>
+<li><code>/guest limit 20</code> - 设置游客名额限制数（0 为不限）</li></ul>`
+		return sendRich(c, usage)
 	}
 
 	subCmd := strings.ToLower(args[1])
 	switch subCmd {
 	case "add":
 		if len(args) < 3 {
-			return c.Send("❌ 用法错误: <code>/user add &lt;ID&gt; [备注]</code>\n例如: <code>/user add 123456789 张三</code>", tele.ModeHTML)
+			return sendRich(c, "<p>❌ 用法错误: <code>/user add &lt;ID&gt; [备注]</code></p><p>例如: <code>/user add 123456789 张三</code></p>")
 		}
 		targetID, err := strconv.ParseInt(args[2], 10, 64)
 		if err != nil {
-			return c.Send("❌ 用户 ID 必须为合法数字", tele.ModeHTML)
+			return sendRichNotice(c, "❌ 用户 ID 必须为合法数字")
 		}
 		remark := ""
 		if len(args) >= 4 {
@@ -332,15 +303,15 @@ func (h *Handler) HandleUser(c tele.Context) error {
 			remarkDesc = fmt.Sprintf(" (备注: %s)", html.EscapeString(remark))
 		}
 		log.Printf("[权限管理] 管理员将用户 %d 加入正式白名单%s", targetID, remarkDesc)
-		return c.Send(fmt.Sprintf("✅ <b>已成功将 <code>%d</code>%s 加入正式授权白名单！</b>\n• 推送状态: 已自动激活\n• 专属配置: 用户可私聊自由配置地区与规则", targetID, remarkDesc), tele.ModeHTML)
+		return sendRich(c, fmt.Sprintf("<h3>✅ 已成功加入正式授权白名单</h3><p>用户 ID: <code>%d</code>%s</p><ul><li>推送状态: 已自动激活</li><li>专属配置: 用户可私聊自由配置地区与规则</li></ul>", targetID, remarkDesc))
 
 	case "upgrade":
 		if len(args) < 3 {
-			return c.Send("❌ 用法错误: <code>/user upgrade &lt;ID&gt;</code>", tele.ModeHTML)
+			return sendRichNotice(c, "❌ 用法错误: <code>/user upgrade &lt;ID&gt;</code>")
 		}
 		targetID, err := strconv.ParseInt(args[2], 10, 64)
 		if err != nil {
-			return c.Send("❌ 用户 ID 必须为合法数字", tele.ModeHTML)
+			return sendRichNotice(c, "❌ 用户 ID 必须为合法数字")
 		}
 		if h.engine.UpgradeGuestToAuth(targetID) {
 			log.Printf("[权限管理] 管理员将游客 %d 转正为正式白名单", targetID)
@@ -354,95 +325,58 @@ func (h *Handler) HandleUser(c tele.Context) error {
 							"• 发送 <code>/filter regex 优化</code> 定制线路高级正则", tele.ModeHTML)
 				}()
 			}
-			return c.Send(fmt.Sprintf("✅ <b>已成功将游客 <code>%d</code> 转正为正式白名单！</b>", targetID), tele.ModeHTML)
+			return sendRichNotice(c, fmt.Sprintf("✅ <b>已成功将游客 <code>%d</code> 转正为正式白名单！</b>", targetID))
 		}
-		return c.Send(fmt.Sprintf("❌ 未找到 ID 为 <code>%d</code> 的用户。", targetID), tele.ModeHTML)
+		return sendRichNotice(c, fmt.Sprintf("❌ 未找到 ID 为 <code>%d</code> 的用户。", targetID))
 
 	case "downgrade":
 		if len(args) < 3 {
-			return c.Send("❌ 用法错误: <code>/user downgrade &lt;ID&gt;</code>", tele.ModeHTML)
+			return sendRichNotice(c, "❌ 用法错误: <code>/user downgrade &lt;ID&gt;</code>")
 		}
 		targetID, err := strconv.ParseInt(args[2], 10, 64)
 		if err != nil {
-			return c.Send("❌ 用户 ID 必须为合法数字", tele.ModeHTML)
+			return sendRichNotice(c, "❌ 用户 ID 必须为合法数字")
 		}
 		if targetID == h.adminID {
-			return c.Send("⚠️ 不能降级超级管理员！", tele.ModeHTML)
+			return sendRichNotice(c, "⚠️ 不能降级超级管理员！")
 		}
 		if targetID < 0 {
-			return c.Send("⚠️ 群组仅支持正式白名单授权，不支持降级为游客模式。", tele.ModeHTML)
+			return sendRichNotice(c, "⚠️ 群组仅支持正式白名单授权，不支持降级为游客模式。")
 		}
 		if h.engine.DowngradeAuthToGuest(targetID) {
 			log.Printf("[权限管理] 管理员将用户 %d 降级为游客模式", targetID)
-			return c.Send(fmt.Sprintf("✅ 已将 <code>%d</code> 降级为游客模式（全量接收未过滤通知）。", targetID), tele.ModeHTML)
+			return sendRichNotice(c, fmt.Sprintf("✅ 已将 <code>%d</code> 降级为游客模式（全量接收未过滤通知）。", targetID))
 		}
-		return c.Send(fmt.Sprintf("❌ 未找到 ID 为 <code>%d</code> 的用户。", targetID), tele.ModeHTML)
+		return sendRichNotice(c, fmt.Sprintf("❌ 未找到 ID 为 <code>%d</code> 的用户。", targetID))
 
 	case "guests", "guest":
 		return h.HandleBtnAdminGuests(c)
 
 	case "del", "rm", "delete":
 		if len(args) < 3 {
-			return c.Send("❌ 用法错误: <code>/user del &lt;ID&gt;</code>\n例如: <code>/user del 123456789</code>", tele.ModeHTML)
+			return sendRich(c, "<p>❌ 用法错误: <code>/user del &lt;ID&gt;</code></p><p>例如: <code>/user del 123456789</code></p>")
 		}
 		targetID, err := strconv.ParseInt(args[2], 10, 64)
 		if err != nil {
-			return c.Send("❌ 用户 ID 必须为合法数字", tele.ModeHTML)
+			return sendRichNotice(c, "❌ 用户 ID 必须为合法数字")
 		}
 		if targetID == h.adminID {
-			return c.Send("⚠️ 不能将超级管理员自身移出白名单！", tele.ModeHTML)
+			return sendRichNotice(c, "⚠️ 不能将超级管理员自身移出白名单！")
 		}
 		if h.engine.RevokeChat(targetID) {
-			return c.Send(fmt.Sprintf("✅ 已成功将 <code>%d</code> 移出白名单/游客名单并停用通知推送！", targetID), tele.ModeHTML)
+			return sendRichNotice(c, fmt.Sprintf("✅ 已成功将 <code>%d</code> 移出白名单/游客名单并停用通知推送！", targetID))
 		}
-		return c.Send(fmt.Sprintf("❌ 未找到 ID 为 <code>%d</code> 的白名单或游客用户。", targetID), tele.ModeHTML)
+		return sendRichNotice(c, fmt.Sprintf("❌ 未找到 ID 为 <code>%d</code> 的白名单或游客用户。", targetID))
 
 	case "list":
 		auths := h.engine.GetAllAuthorizedChats()
 		if len(auths) == 0 {
-			return c.Send("📋 当前白名单列表为空。", tele.ModeHTML)
+			return sendRichNotice(c, "📋 当前白名单列表为空。")
 		}
 
-		var sb strings.Builder
-		sb.WriteString(fmt.Sprintf("📋 <b>【当前授权白名单列表 (共 %d 个)】</b>\n\n", len(auths)))
-
-		for i, cfg := range auths {
-			roleIcon := "👤"
-			if cfg.ChatID == h.adminID {
-				roleIcon = "👑"
-			} else if cfg.ChatID < 0 {
-				roleIcon = "👥"
-			}
-
-			statusStr := "🔔 接收中"
-			if !cfg.Subscribed {
-				statusStr = "🔕 已暂停"
-			} else if !cfg.MutedUntil.IsZero() && time.Now().Before(cfg.MutedUntil) {
-				statusStr = "🟡 静音中"
-			}
-
-			remarkStr := ""
-			if cfg.Remark != "" {
-				remarkStr = fmt.Sprintf(" (<b>%s</b>)", html.EscapeString(cfg.Remark))
-			}
-
-			sb.WriteString(fmt.Sprintf("<b>#%d</b> %s <code>%d</code>%s\n", i+1, roleIcon, cfg.ChatID, remarkStr))
-			sb.WriteString(fmt.Sprintf("   ├ 状态: %s | 规则: %d 条\n", statusStr, len(cfg.Rules)))
-
-			regStr := "全地区"
-			if len(cfg.QuickRegions) > 0 {
-				regStr = strings.Join(cfg.QuickRegions, ",")
-			}
-			priceStr := "不限价"
-			if cfg.QuickMaxPrice > 0 {
-				priceStr = fmt.Sprintf("≤%g$", cfg.QuickMaxPrice)
-			}
-			sb.WriteString(fmt.Sprintf("   └ 偏好: %s | %s\n\n", regStr, priceStr))
-		}
-
-		return c.Send(sb.String(), tele.ModeHTML)
+		return sendRich(c, renderUserListRich(auths, h.adminID))
 
 	default:
-		return c.Send("❌ 未知子命令。输入 /user 查看用法。", tele.ModeHTML)
+		return sendRichNotice(c, "❌ 未知子命令。输入 /user 查看用法。")
 	}
 }

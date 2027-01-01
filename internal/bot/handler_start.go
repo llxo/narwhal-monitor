@@ -35,17 +35,7 @@ func (h *Handler) HandleStart(c tele.Context) error {
 	// 1. 👑 超级管理员
 	if h.isAdmin(c) {
 		go h.registerAdminCommands(c.Bot(), senderID)
-		text := "👑 <b>【Narwhal Cloud 超级管理员控制台】</b>\n\n" +
-			fmt.Sprintf("• <b>超级管理员 ID:</b> <code>%d</code> (您自身)\n\n", chatID) +
-			"<b>🛠️ 管理员特权指令速查:</b>\n" +
-			"• /admin - 打开管理员专属主控制面板\n" +
-			"• /check - 立即扫描平台实时在售库存与命中套餐\n" +
-			"• /status - 查看系统监控、物理内存与账户运行状态\n" +
-			"• /user - 白名单授权、转正与删除管理\n" +
-			"• /guest - 游客模式开关与名额配额控制\n" +
-			"• <code>/broadcast 系统维护通知</code> - 向全体活跃订阅会话群发广播\n\n" +
-			"<i>💡 发送 /admin 可调出控制台面板快速点按操作。</i>"
-		return c.Send(text, tele.ModeHTML)
+		return sendRich(c, renderAdminWelcomeRich(chatID))
 	}
 
 	// 2. 💎 正式白名单会员 (VIP，群聊严格仅认群组自身白名单)
@@ -146,16 +136,7 @@ func (h *Handler) HandleHelp(c tele.Context) error {
 • <code>/filter add price&lt;=1 region=HK,JP</code> (限定香港或日本且月付≤1$)`)
 
 	if h.isAdmin(c) {
-		sb.WriteString("\n\n<b>4. 👑 超级管理员特权指令</b>\n" +
-			"• /check - 立即扫描平台当前在售库存与命中套餐\n" +
-			"• /status - 查看系统监控运行状态与物理内存\n" +
-			"• /admin - 打开超级管理员控制面板\n" +
-			"• <code>/user add 123456789 张三</code> - 授权新用户并激活订阅\n" +
-			"• <code>/user del 123456789</code> - 移除白名单或游客并停用推送\n" +
-			"• <code>/user list</code> - 查看完整白名单列表\n" +
-			"• <code>/guest limit 20</code> - 设置游客限制数 (0为不限)\n" +
-			"• <code>/broadcast 系统维护通知</code> - 向全员群发维护广播")
-		return c.Send(sb.String(), tele.ModeHTML)
+		return sendRich(c, renderAdminHelpRich())
 	}
 
 	return h.replyAutoDelete(c, sb.String(), tele.ModeHTML)

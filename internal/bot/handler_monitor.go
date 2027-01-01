@@ -38,7 +38,7 @@ func (h *Handler) HandleCheck(c tele.Context) error {
 	log.Printf("[指令执行] 管理员 %d 执行 /check 扫描实时在售套餐", senderID)
 
 	if h.apiClient == nil {
-		return c.Send("❌ API 客户端未就绪")
+		return sendRichNotice(c, "❌ API 客户端未就绪")
 	}
 
 	plans, cacheTime := h.apiClient.GetCachedPlans()
@@ -49,11 +49,11 @@ func (h *Handler) HandleCheck(c tele.Context) error {
 		if len(plans) == 0 {
 			if time.Since(h.lastDirectPoll) < 10*time.Second {
 				h.checkMu.Unlock()
-				return c.Send("⏳ 平台库存数据初始化同步中，请等待几秒后再试。")
+				return sendRichNotice(c, "⏳ 平台库存数据初始化同步中，请等待几秒后再试。")
 			}
 			h.lastDirectPoll = time.Now()
 
-			msgWait, _ := c.Bot().Send(c.Chat(), "🔍 正在扫描 Narwhal 平台最新在售库存...", tele.ModeHTML)
+			msgWait, _ := sendRichMsg(c, "<p>🔍 正在扫描 Narwhal 平台最新在售库存...</p>")
 
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			var err error
@@ -66,7 +66,7 @@ func (h *Handler) HandleCheck(c tele.Context) error {
 
 			if err != nil {
 				h.checkMu.Unlock()
-				return c.Send(fmt.Sprintf("❌ 获取库存失败: %v", err))
+				return sendRichNotice(c, fmt.Sprintf("❌ 获取库存失败: %s", html.EscapeString(err.Error())))
 			}
 			cacheTime = time.Now()
 		}
@@ -116,50 +116,54 @@ func (h *Handler) HandleCheck(c tele.Context) error {
 	}
 
 	var sb strings.Builder
-	sb.WriteString("📊 <b>【Narwhal Cloud 实时库存状态简报】</b>\n\n")
-
-	// 地区总览
-	sb.WriteString("🌍 <b>当前在售机房分布:</b>\n")
+	sb.WriteString("<h3>📊 Narwhal Cloud 实时库存状态简报</h3>")
+	sb.WriteString("<h4>🌍 当前在售机房分布</h4>")
 	if len(regionStock) == 0 {
-		sb.WriteString("  <i>(暂无任何在售机器或全部售罄)</i>\n")
+		sb.WriteString("<p><i>暂无任何在售机器或全部售罄</i></p>")
 	} else {
 		var regions []string
 		for reg := range regionStock {
 			regions = append(regions, reg)
 		}
 		sort.Strings(regions)
+		sb.WriteString("<table><tr><th>地区</th><th>代码</th><th>在售款数</th></tr>")
 		for _, reg := range regions {
 			flag := GetRegionFlag(reg)
 			name := GetRegionName(reg)
-			sb.WriteString(fmt.Sprintf("  • %s %s (%s): <b>%d</b> 款有货\n", flag, html.EscapeString(name), html.EscapeString(reg), regionStock[reg]))
+			sb.WriteString(fmt.Sprintf("<tr><td>%s %s</td><td><code>%s</code></td><td><b>%d</b> 款</td></tr>",
+				flag, html.EscapeString(name), html.EscapeString(reg), regionStock[reg]))
 		}
+		sb.WriteString("</table>")
 	}
 
-	sb.WriteString("\n🎯 <b>命中当前过滤规则的可用套餐:</b>\n")
+	sb.WriteString("<h4>🎯 命中当前过滤规则的可用套餐</h4>")
 	if len(matchedPlans) == 0 {
-		sb.WriteString("  <i>当前没有符合您过滤条件的在售套餐（或已全部售罄）。补货时将第一时间推送到此！</i>\n")
+		sb.WriteString("<p><i>当前没有符合您过滤条件的在售套餐（或已全部售罄）。补货时将第一时间推送到此！</i></p>")
 	} else {
-		// 最多列出 6 款，避免刷屏
-		for i, p := range matchedPlans {
-			if i >= 6 {
-				sb.WriteString(fmt.Sprintf("  <i>... 另外还有 %d 款未展示</i>\n", len(matchedPlans)-6))
-				break
-			}
+		sb.WriteString("<table><tr><th>地区</th><th>套餐</th><th>月付</th><th>规格</th><th>库存</th></tr>")
+		limit := len(matchedPlans)
+		if limit > 6 {
+			limit = 6
+		}
+		for i := 0; i < limit; i++ {
+			p := matchedPlans[i]
 			stockStr := "充足"
 			if p.Remaining > 0 {
 				stockStr = fmt.Sprintf("仅剩 %d 台", p.Remaining)
 			}
 			regFlag := GetRegionFlag(p.MachineRegion)
-			sb.WriteString(fmt.Sprintf("  • %s <b>%s</b> | %s\n    规格: %dc/%dM/%dG | 库存: <code>%s</code>\n",
+			sb.WriteString(fmt.Sprintf("<tr><td>%s</td><td><b>%s</b></td><td>%s</td><td>%dc/%dM/%dG</td><td><code>%s</code></td></tr>",
 				regFlag, html.EscapeString(p.Name), formatPrice(p.PriceMonthly),
-				p.CPU, p.RamMB, p.DiskGB, stockStr))
+				p.CPU, p.RamMB, p.DiskGB, html.EscapeString(stockStr)))
+		}
+		sb.WriteString("</table>")
+		if len(matchedPlans) > 6 {
+			sb.WriteString(fmt.Sprintf("<p><i>... 另外还有 %d 款未展示</i></p>", len(matchedPlans)-6))
 		}
 	}
-
-	sb.WriteString(fmt.Sprintf("\n💡 <i>发送 /menu 可调整过滤规则，或发送 <code>/filter regex 优化</code> 过滤关键词</i>\n"))
-	sb.WriteString(fmt.Sprintf("⏰ <i>快照时间: %s (内存瞬时检索)</i>", cacheTime.Format("15:04:05")))
-
-	return c.Send(sb.String(), tele.ModeHTML)
+	sb.WriteString("<p>💡 <i>发送 /menu 可调整过滤规则，或发送 <code>/filter regex 优化</code> 过滤关键词</i></p>")
+	sb.WriteString(fmt.Sprintf("<footer>⏰ 快照时间: %s（内存瞬时检索）</footer>", cacheTime.Format("15:04:05")))
+	return sendRich(c, sb.String())
 }
 
 // HandleStatus /status 监控与服务健康度概览 (超级管理员专属)
@@ -168,7 +172,7 @@ func (h *Handler) HandleStatus(c tele.Context) error {
 		_ = c.Respond()
 	}
 	if c.Chat().Type != tele.ChatPrivate {
-		return c.Send("⚠️ 系统状态包含账户凭据与余额信息，仅限在与 Bot 的私聊中执行。")
+		return sendRichNotice(c, "⚠️ 系统状态包含账户凭据与余额信息，仅限在与 Bot 的私聊中执行。")
 	}
 
 	uptime := time.Since(h.startTime).Truncate(time.Second)
@@ -206,46 +210,52 @@ func (h *Handler) HandleStatus(c tele.Context) error {
 	}
 
 	var sb strings.Builder
-	sb.WriteString("📊 <b>【Narwhal Monitor 服务运行状态】</b>\n\n")
-	sb.WriteString(fmt.Sprintf("• <b>服务运行时长:</b> %s (轮询中，周期 15s)\n", uptime))
-	sb.WriteString(fmt.Sprintf("• <b>活跃推送订阅:</b> <b>%d</b> 个会话 (白名单: %d | 游客: %d)\n", len(subs), userCount+groupCount, len(guests)))
-	sb.WriteString(fmt.Sprintf("• <b>授权白名单数:</b> 共 %d 个 (个人: %d | 群组: %d)\n", len(auths), userCount, groupCount))
-	sb.WriteString(fmt.Sprintf("• <b>API 鉴权状态:</b> %s\n", authStatus))
-	sb.WriteString(fmt.Sprintf("• <b>实时内存占用:</b> %s\n", memDesc))
-	sb.WriteString(fmt.Sprintf("• <b>活跃 Go 协程:</b> %d 个\n", runtime.NumGoroutine()))
+	sb.WriteString("<h3>📊 Narwhal Monitor 服务运行状态</h3>")
+	sb.WriteString("<table><tr><th>指标</th><th>状态</th></tr>")
+	sb.WriteString(fmt.Sprintf("<tr><td>服务运行时长</td><td>%s（轮询中，周期 15s）</td></tr>", uptime))
+	sb.WriteString(fmt.Sprintf("<tr><td>活跃推送订阅</td><td><b>%d</b> 个会话（白名单: %d | 游客: %d）</td></tr>", len(subs), userCount+groupCount, len(guests)))
+	sb.WriteString(fmt.Sprintf("<tr><td>授权白名单数</td><td>共 %d 个（个人: %d | 群组: %d）</td></tr>", len(auths), userCount, groupCount))
+	sb.WriteString(fmt.Sprintf("<tr><td>API 鉴权状态</td><td>%s</td></tr>", authStatus))
+	sb.WriteString(fmt.Sprintf("<tr><td>实时内存占用</td><td>%s</td></tr>", memDesc))
+	sb.WriteString(fmt.Sprintf("<tr><td>活跃 Go 协程</td><td>%d 个</td></tr>", runtime.NumGoroutine()))
+	sb.WriteString("</table>")
 
 	if h.apiClient != nil && h.apiClient.HasAuth() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if me, err := h.apiClient.GetMe(ctx); err == nil {
-			sb.WriteString(fmt.Sprintf("\n🐳 <b>Narwhal 账户:</b> %s\n", me.Email))
-			sb.WriteString(fmt.Sprintf("💰 <b>账户可用余额:</b> $%.2f | 角色: %s\n", me.AvailableBalance, me.Role))
+			sb.WriteString("<h4>🐳 Narwhal 账户</h4>")
+			sb.WriteString("<table><tr><th>项目</th><th>信息</th></tr>")
+			sb.WriteString(fmt.Sprintf("<tr><td>账户</td><td>%s</td></tr>", html.EscapeString(me.Email)))
+			sb.WriteString(fmt.Sprintf("<tr><td>可用余额</td><td>$%.2f</td></tr>", me.AvailableBalance))
+			sb.WriteString(fmt.Sprintf("<tr><td>角色</td><td>%s</td></tr>", html.EscapeString(me.Role)))
+			sb.WriteString("</table>")
 		}
 	}
 
-	sb.WriteString("\n<i>💡 发送 /admin 可打开管理控制面板</i>")
-	return c.Send(sb.String(), tele.ModeHTML)
+	sb.WriteString("<p><i>💡 发送 /admin 可打开管理控制面板</i></p>")
+	return sendRich(c, sb.String())
 }
 
 // HandleBroadcast /broadcast <消息内容> 向所有白名单授权且订阅的会话群发通知
 func (h *Handler) HandleBroadcast(c tele.Context) error {
 	if c.Chat().Type != tele.ChatPrivate {
-		return c.Send("⚠️ 系统广播指令仅限在与 Bot 的私聊中触发执行。")
+		return sendRichNotice(c, "⚠️ 系统广播指令仅限在与 Bot 的私聊中触发执行。")
 	}
 
 	rawText := strings.TrimSpace(c.Text())
 	firstSpace := strings.IndexAny(rawText, " \t\n")
 	if firstSpace == -1 {
-		return c.Send("❌ 用法示例: <code>/broadcast 系统维护通知</code>", tele.ModeHTML)
+		return sendRichNotice(c, "❌ 用法示例: <code>/broadcast 系统维护通知</code>")
 	}
 
 	msgContent := strings.TrimSpace(rawText[firstSpace:])
 	if msgContent == "" {
-		return c.Send("❌ 广播内容不能为空", tele.ModeHTML)
+		return sendRichNotice(c, "❌ 广播内容不能为空")
 	}
 	subscribers := h.engine.GetAllSubscribedChats()
 	if len(subscribers) == 0 {
-		return c.Send("⚠️ 当前没有任何活跃订阅的会话。")
+		return sendRichNotice(c, "⚠️ 当前没有任何活跃订阅的会话。")
 	}
 
 	broadcastMsg := fmt.Sprintf("📢 <b>【系统全员广播】</b>\n\n%s\n\n⏰ <i>发布时间: %s</i>",
@@ -292,13 +302,13 @@ func (h *Handler) HandleBroadcast(c tele.Context) error {
 	}
 	log.Printf("[全员广播结束] 成功: %d, 失败: %d", successCount, failCount)
 
-	return c.Send(fmt.Sprintf("✅ <b>广播发送完成！</b>\n• 成功送达: %d 个会话\n• 发送失败: %d 个会话", successCount, failCount), tele.ModeHTML)
+	return sendRich(c, fmt.Sprintf("<h3>✅ 广播发送完成</h3><table><tr><th>结果</th><th>数量</th></tr><tr><td>成功送达</td><td><b>%d</b> 个会话</td></tr><tr><td>发送失败</td><td><b>%d</b> 个会话</td></tr></table>", successCount, failCount))
 }
 
 // HandleAdmin /admin 超级管理员主控制台
 func (h *Handler) HandleAdmin(c tele.Context) error {
 	if c.Chat().Type != tele.ChatPrivate {
-		return c.Send("⚠️ 管理控制台仅限在与 Bot 的私聊中打开，防止控制按钮在群组中暴露。")
+		return sendRichNotice(c, "⚠️ 管理控制台仅限在与 Bot 的私聊中打开，防止控制按钮在群组中暴露。")
 	}
 
 	// 动态激活管理员特权菜单
@@ -307,30 +317,8 @@ func (h *Handler) HandleAdmin(c tele.Context) error {
 	auths := h.engine.GetAllAuthorizedChats()
 	subs := h.engine.GetAllSubscribedChats()
 	guestMode := h.engine.IsGuestModeEnabled()
-	guestStatus := "🔴 已关闭"
-	if guestMode {
-		guestStatus = "🟢 已开启"
-	}
-	limitStr := "不限"
-	if max := h.engine.GetMaxGuests(); max > 0 {
-		limitStr = fmt.Sprintf("%d人", max)
-	}
 	guestCount := h.engine.GetGuestCount()
-
-	text := fmt.Sprintf("👑 <b>【Narwhal Monitor 超级管理员控制台】</b>\n\n"+
-		"• <b>正式白名单:</b> 共 <b>%d</b> 个专属会话 (推送中: %d 个)\n"+
-		"• <b>游客模式:</b> %s (名额: %s | 当前游客: <b>%d</b> 个)\n"+
-		"• <b>超级管理员:</b> <code>%d</code> (您自身)\n\n"+
-		"<b>🛠️ 管理指令速查:</b>\n"+
-		"• <code>/user add 123456789 张三</code> - 授权新用户为正式白名单\n"+
-		"• <code>/user upgrade 123456789</code> - 将游客一键转为正式白名单\n"+
-		"• <code>/user del 123456789</code> - 移除白名单或游客\n"+
-		"• <code>/user guests</code> - 查看当前全部游客列表\n"+
-		"• <code>/guest limit 20</code> - 设置游客限制数 (0为不限)\n"+
-		"• /status - 查看系统监控与服务运行状态\n"+
-		"• <code>/broadcast 系统维护通知</code> - 向全员群发系统维护广播\n\n"+
-		"<i>💡 您可以直接点击下方快捷按钮进行操作：</i>",
-		len(auths), len(subs), guestStatus, limitStr, guestCount, h.adminID)
+	text := renderAdminPanelRich(len(auths), len(subs), guestMode, h.engine.GetMaxGuests(), guestCount, h.adminID)
 
 	menu := &tele.ReplyMarkup{}
 	btnList := menu.Data("📋 正式白名单", "btn_admin_user_list")
@@ -342,7 +330,7 @@ func (h *Handler) HandleAdmin(c tele.Context) error {
 		menu.Row(btnToggleGuest, btnStatus),
 	)
 
-	return c.Send(text, menu, tele.ModeHTML)
+	return sendRich(c, text, menu)
 }
 
 // HandleBtnToggleGuest 控制台切换游客模式回调
@@ -357,77 +345,33 @@ func (h *Handler) HandleBtnToggleGuest(c tele.Context) error {
 	_ = c.Respond(&tele.CallbackResponse{Text: msg})
 
 	// 判断当前回调触发自哪个面板并自适应刷新对应页面
+	isGuestPanel := c.Callback() != nil && c.Callback().Unique == "btn_guest_toggle"
 	origText := ""
 	if c.Message() != nil {
 		origText = c.Message().Text
 	}
+	if !isGuestPanel && strings.Contains(origText, "游客模式管理中心") {
+		isGuestPanel = true
+	}
 
 	guestMode := h.engine.IsGuestModeEnabled()
-	guestStatus := "🔴 已关闭"
-	if guestMode {
-		guestStatus = "🟢 已开启"
-	}
 	maxGuests := h.engine.GetMaxGuests()
-	limitStr := "不限名额"
-	if maxGuests > 0 {
-		limitStr = fmt.Sprintf("%d 人", maxGuests)
-	}
 	guestCount := h.engine.GetGuestCount()
 
-	if strings.Contains(origText, "游客模式管理中心") {
-		remainingStr := "充足"
-		if maxGuests > 0 {
-			rem := maxGuests - guestCount
-			if rem <= 0 {
-				remainingStr = "已爆满 (0 人)"
-			} else {
-				remainingStr = fmt.Sprintf("剩余 %d 个", rem)
-			}
-		}
-
-		adminPanelText := fmt.Sprintf("🌐 <b>【Narwhal Monitor 游客模式管理中心】</b>\n\n"+
-			"• <b>通道开关:</b> %s\n"+
-			"• <b>名额上限:</b> <b>%s</b>\n"+
-			"• <b>活跃游客:</b> <b>%d</b> 人 (%s)\n\n"+
-			"<b>🛠️ 管理指令速查:</b>\n"+
-			"• <code>/guest on</code> - 开启游客体验注册通道\n"+
-			"• <code>/guest off</code> - 关闭游客体验注册通道\n"+
-			"• <code>/guest limit 20</code> - 设置限制名额 (0为不限)\n"+
-			"• <code>/user upgrade 123456789</code> - 一键将游客转为正式白名单\n"+
-			"• <code>/user del 123456789</code> - 移除游客并停用推送\n\n"+
-			"<i>💡 您可以直接点击下方快捷按钮进行操作：</i>",
-			guestStatus, limitStr, guestCount, remainingStr)
-
+	if isGuestPanel {
+		adminPanelText := renderGuestAdminPanelRich(guestMode, maxGuests, guestCount)
 		menu := &tele.ReplyMarkup{}
-		btnToggle := menu.Data("🌐 切换开关状态", "btn_admin_toggle_guest")
+		btnToggle := menu.Data("🌐 切换开关状态", "btn_guest_toggle")
 		btnList := menu.Data("👥 查看游客列表", "btn_admin_guests")
 		menu.Inline(
 			menu.Row(btnToggle, btnList),
 		)
-		return c.Edit(adminPanelText, menu, tele.ModeHTML)
+		return editRich(c, adminPanelText, menu)
 	}
 
 	auths := h.engine.GetAllAuthorizedChats()
 	subs := h.engine.GetAllSubscribedChats()
-	limitAdminStr := "不限"
-	if maxGuests > 0 {
-		limitAdminStr = fmt.Sprintf("%d人", maxGuests)
-	}
-
-	text := fmt.Sprintf("👑 <b>【Narwhal Monitor 超级管理员控制台】</b>\n\n"+
-		"• <b>正式白名单:</b> 共 <b>%d</b> 个专属会话 (推送中: %d 个)\n"+
-		"• <b>游客模式:</b> %s (名额: %s | 当前游客: <b>%d</b> 个)\n"+
-		"• <b>超级管理员:</b> <code>%d</code> (您自身)\n\n"+
-		"<b>🛠️ 管理指令速查:</b>\n"+
-		"• <code>/user add 123456789 张三</code> - 授权新用户为正式白名单\n"+
-		"• <code>/user upgrade 123456789</code> - 将游客一键转为正式白名单\n"+
-		"• <code>/user del 123456789</code> - 移除白名单或游客\n"+
-		"• <code>/user guests</code> - 查看当前全部游客列表\n"+
-		"• <code>/guest limit 20</code> - 设置游客限制数 (0为不限)\n"+
-		"• /status - 查看系统监控与服务运行状态\n"+
-		"• <code>/broadcast 系统维护通知</code> - 向全员群发系统维护广播\n\n"+
-		"<i>💡 您可以直接点击下方快捷按钮进行操作：</i>",
-		len(auths), len(subs), guestStatus, limitAdminStr, guestCount, h.adminID)
+	text := renderAdminPanelRich(len(auths), len(subs), guestMode, maxGuests, guestCount, h.adminID)
 
 	menu := &tele.ReplyMarkup{}
 	btnList := menu.Data("📋 正式白名单", "btn_admin_user_list")
@@ -439,7 +383,7 @@ func (h *Handler) HandleBtnToggleGuest(c tele.Context) error {
 		menu.Row(btnToggleGuest, btnStatus),
 	)
 
-	return c.Edit(text, menu, tele.ModeHTML)
+	return editRich(c, text, menu)
 }
 
 // HandleBtnAdminGuests 控制台查看游客列表回调
@@ -450,23 +394,7 @@ func (h *Handler) HandleBtnAdminGuests(c tele.Context) error {
 	_ = c.Respond()
 	guests := h.engine.GetAllGuestChats()
 	if len(guests) == 0 {
-		return c.Send("👥 当前游客列表为空。\n（外部用户发送 /register 可加入游客）", tele.ModeHTML)
+		return sendRich(c, "<p>👥 当前游客列表为空。</p><p><i>外部用户发送 /register 可加入游客</i></p>")
 	}
-
-	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("👥 <b>【当前游客白名单列表 (共 %d 个)】</b>\n\n", len(guests)))
-	for i, cfg := range guests {
-		statusStr := "🔔 接收中"
-		if !cfg.Subscribed {
-			statusStr = "🔕 已暂停"
-		}
-		remarkStr := ""
-		if cfg.Remark != "" {
-			remarkStr = fmt.Sprintf(" (@%s)", html.EscapeString(cfg.Remark))
-		}
-		sb.WriteString(fmt.Sprintf("<b>#%d</b> 👤 <code>%d</code>%s\n", i+1, cfg.ChatID, remarkStr))
-		sb.WriteString(fmt.Sprintf("   ├ 身份: 游客 (全量未过滤) | 状态: %s\n", statusStr))
-		sb.WriteString(fmt.Sprintf("   └ 转正: <code>/user upgrade %d</code>\n\n", cfg.ChatID))
-	}
-	return c.Send(sb.String(), tele.ModeHTML)
+	return sendRich(c, renderGuestListRich(guests))
 }

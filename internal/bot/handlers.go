@@ -9,7 +9,6 @@ package bot
 
 import (
 	"fmt"
-	"html"
 	"strings"
 	"sync"
 	"time"
@@ -210,6 +209,7 @@ func (h *Handler) RegisterRoutes(b *tele.Bot) {
 	// 管理员专属内联按钮
 	admin.Handle(&tele.Btn{Unique: "btn_admin_menu"}, h.HandleAdmin)
 	admin.Handle(&tele.Btn{Unique: "btn_admin_toggle_guest"}, h.HandleBtnToggleGuest)
+	admin.Handle(&tele.Btn{Unique: "btn_guest_toggle"}, h.HandleBtnToggleGuest)
 	admin.Handle(&tele.Btn{Unique: "btn_admin_guests"}, h.HandleBtnAdminGuests)
 	admin.Handle(&tele.Btn{Unique: "btn_admin_status"}, h.HandleStatus)
 	admin.Handle(&tele.Btn{Unique: "btn_admin_stats"}, h.HandleStatus)
@@ -220,44 +220,9 @@ func (h *Handler) RegisterRoutes(b *tele.Bot) {
 		_ = c.Respond()
 		auths := h.engine.GetAllAuthorizedChats()
 		if len(auths) == 0 {
-			return c.Send("📋 当前白名单列表为空。", tele.ModeHTML)
+			return sendRichNotice(c, "📋 当前白名单列表为空。")
 		}
-		var sb strings.Builder
-		sb.WriteString(fmt.Sprintf("📋 <b>【当前授权白名单列表 (共 %d 个)】</b>\n\n", len(auths)))
-		for i, cfg := range auths {
-			roleIcon := "👤"
-			if cfg.ChatID == h.adminID {
-				roleIcon = "👑"
-			} else if cfg.ChatID < 0 {
-				roleIcon = "👥"
-			}
-
-			statusStr := "🔔 接收中"
-			if !cfg.Subscribed {
-				statusStr = "🔕 已暂停"
-			} else if !cfg.MutedUntil.IsZero() && time.Now().Before(cfg.MutedUntil) {
-				statusStr = "🟡 静音中"
-			}
-
-			remarkStr := ""
-			if cfg.Remark != "" {
-				remarkStr = fmt.Sprintf(" (<b>%s</b>)", html.EscapeString(cfg.Remark))
-			}
-
-			sb.WriteString(fmt.Sprintf("<b>#%d</b> %s <code>%d</code>%s\n", i+1, roleIcon, cfg.ChatID, remarkStr))
-			sb.WriteString(fmt.Sprintf("   ├ 状态: %s | 规则: %d 条\n", statusStr, len(cfg.Rules)))
-
-			regStr := "全地区"
-			if len(cfg.QuickRegions) > 0 {
-				regStr = strings.Join(cfg.QuickRegions, ",")
-			}
-			priceStr := "不限价"
-			if cfg.QuickMaxPrice > 0 {
-				priceStr = fmt.Sprintf("≤%g$", cfg.QuickMaxPrice)
-			}
-			sb.WriteString(fmt.Sprintf("   └ 偏好: %s | %s\n\n", regStr, priceStr))
-		}
-		return c.Send(sb.String(), tele.ModeHTML)
+		return sendRich(c, renderUserListRich(auths, h.adminID))
 	})
 }
 

@@ -320,17 +320,19 @@ func (b *Bot) SendStartupNotify(adminID int64, interval int) {
 	if adminID == 0 {
 		return
 	}
-	msg := fmt.Sprintf("🟢 <b>【Narwhal Monitor Bot 已启动上线】</b>\n\n"+
-		"• <b>运行状态:</b> 正常监听中\n"+
-		"• <b>轮询周期:</b> 每 %d 秒扫描一次\n"+
-		"• <b>超级管理员:</b> <code>%d</code> (您自身)\n"+
-		"• <b>快捷指令:</b>\n"+
-		"  - 发送 /check 立即获取当前各地区实时库存\n"+
-		"  - 发送 /menu 快速定制地区与限价\n"+
-		"  - 发送 /admin 打开管理员控制中心\n\n"+
-		"<i>💡 监控已就绪，有符合偏好的补货将在此第一时间推送！</i>", interval, adminID)
+	msg := fmt.Sprintf(`<h3>🟢 Narwhal Monitor Bot 已启动上线</h3>
+<table><tr><th>项目</th><th>状态</th></tr>
+<tr><td>运行状态</td><td>正常监听中</td></tr>
+<tr><td>轮询周期</td><td>每 %d 秒扫描一次</td></tr>
+<tr><td>超级管理员</td><td><code>%d</code>（您自身）</td></tr></table>
+<details><summary>🛠️ 快捷指令</summary><ul>
+<li><code>/check</code> - 立即获取当前各地区实时库存</li>
+<li><code>/menu</code> - 快速定制地区与限价</li>
+<li><code>/admin</code> - 打开管理员控制中心</li>
+</ul></details>
+<p><i>💡 监控已就绪，有符合偏好的补货将在此第一时间推送！</i></p>`, interval, adminID)
 
-	_, err := b.teleBot.Send(&tele.Chat{ID: adminID}, msg, tele.ModeHTML)
+	_, err := b.teleBot.Send(&tele.Chat{ID: adminID}, &tele.InputRichMessage{HTML: msg})
 	if err != nil {
 		log.Printf("[通知提示] 发送上线通知到管理员 %d 失败: %v", adminID, err)
 	}
