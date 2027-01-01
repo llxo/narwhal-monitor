@@ -178,6 +178,7 @@ func main() {
 	stat, err := store.LoadState()
 	if err != nil {
 		log.Printf("[存储提示] 初始化监控状态快照: %v", err)
+		stat = &storage.MonitorState{}
 	}
 	cardTracker := bot.NewCardTracker(stat.TrackedCards)
 
@@ -213,7 +214,11 @@ func main() {
 	}
 
 	// 8. 启动监控轮询器
-	go poller.Start(ctx)
+	pollerDone := make(chan struct{})
+	go func() {
+		defer close(pollerDone)
+		poller.Start(ctx)
+	}()
 
 	// 9. 监听系统退出信号，优雅停机
 	sigChan := make(chan os.Signal, 1)
@@ -223,8 +228,9 @@ func main() {
 		sig := <-sigChan
 		log.Printf("[系统] 收到退出信号 (%v)，正在执行优雅停机...", sig)
 		cancel()
-		poller.Flush()
+		<-pollerDone
 		tgBot.Stop()
+		poller.Flush()
 		engine.Close()
 		if logWriter != nil {
 			_ = logWriter.Close()

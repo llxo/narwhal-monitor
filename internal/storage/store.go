@@ -26,13 +26,15 @@ type TrackedMachineMsg struct {
 
 // MonitorState 用于保存上一轮监控快照，防止重启重复刷屏
 type MonitorState struct {
-	PlanStocks   map[string]int                `json:"plan_stocks"`    // 套餐 ID -> 当前库存数量
-	KnownPlanIDs map[string]bool               `json:"known_plan_ids"` // 历史上见过的所有套餐 ID 集合 (防下架重上架误报全新)
-	TrackedCards map[string]*TrackedMachineMsg `json:"tracked_cards"`  // machineKey -> 最新卡片追踪信息
+	PlanStocks   map[string]int                `json:"plan_stocks"`       // 套餐 ID -> 当前库存数量
+	KnownPlanIDs map[string]bool               `json:"known_plan_ids"`    // 历史上见过的所有套餐 ID 集合 (防下架重上架误报全新)
+	TrackedCards map[string]*TrackedMachineMsg `json:"tracked_cards"`     // machineKey -> 最新卡片追踪信息
+	WalGen       uint64                        `json:"wal_gen,omitempty"` // 本快照对应的状态增量日志代际号
 }
 
 // StateDelta 表示一次增量状态变更，对应 state.wal 中的一行记录
 type StateDelta struct {
+	Gen          uint64                        `json:"gen,omitempty"` // 所属快照代际号，低于当前快照代际的旧记录在回放时忽略
 	PlanStocks   map[string]int                `json:"plan_stocks,omitempty"`
 	KnownPlanIDs []string                      `json:"known_plan_ids,omitempty"`
 	Cards        map[string]*TrackedMachineMsg `json:"cards,omitempty"`
@@ -59,6 +61,7 @@ type Store struct {
 	settingPath string
 	walPath     string
 	walSize     int64
+	walGen      uint64
 }
 
 // NewStore 创建本地持久化存储器
@@ -169,27 +172,43 @@ func (s *Store) LoadState() (*MonitorState, error) {
 	return state, nil
 }
 
-// replayStateLogLocked 回放 state.wal 中的增量记录，忽略崩溃时可能留下的不完整末行
+// replayStateLogLocked 回放 state.wal 中的增量记录：
+// 忽略已合并进快照的旧代际记录，以及崩溃时可能留下的不完整末行；中间行损坏则报错。
 func (s *Store) replayStateLogLocked(state *MonitorState) error {
+	gen := state.WalGen
 	data, err := os.ReadFile(s.walPath)
 	if os.IsNotExist(err) {
+		s.walGen = gen
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("读取 state.wal 失败: %w", err)
 	}
-	for _, line := range bytes.Split(data, []byte("\n")) {
-		line = bytes.TrimSpace(line)
+	lines := bytes.Split(data, []byte("\n"))
+	for i, raw := range lines {
+		line := bytes.TrimSpace(raw)
 		if len(line) == 0 {
 			continue
 		}
 		var delta StateDelta
 		if err := json.Unmarshal(line, &delta); err != nil {
-			log.Printf("[存储警告] 忽略无法解析的状态增量日志行: %v", err)
+			if i == len(lines)-1 {
+				log.Printf("[存储警告] 忽略崩溃遗留的不完整状态增量日志末行: %v", err)
+				continue
+			}
+			return fmt.Errorf("解析 state.wal 第 %d 行失败: %w", i+1, err)
+		}
+		if delta.Gen < state.WalGen {
+			// 该记录已合并进当前快照（典型场景：快照替换后、WAL 清空前进程崩溃）
 			continue
+		}
+		if delta.Gen > gen {
+			gen = delta.Gen
 		}
 		applyStateDelta(state, &delta)
 	}
+	s.walGen = gen
+	state.WalGen = gen
 	return nil
 }
 
@@ -211,28 +230,60 @@ func applyStateDelta(state *MonitorState, delta *StateDelta) {
 	}
 }
 
+// writeFileSync 写入文件并刷盘，供快照临时文件在原子替换前使用
+func writeFileSync(path string, data []byte, perm os.FileMode) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, perm)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
+}
+
 // SaveState 原子保存监控快照状态
 func (s *Store) SaveState(state *MonitorState) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	data, err := json.Marshal(state)
+	// 快照代际号必须严格递增：WAL 中低于该代际的旧记录在回放时会被忽略，
+	// 从而覆盖“快照已替换但 WAL 尚未清空”的崩溃窗口。
+	newGen := s.walGen + 1
+	if newGen == 0 {
+		newGen = 1
+	}
+	snapshot := *state
+	snapshot.WalGen = newGen
+
+	data, err := json.Marshal(&snapshot)
 	if err != nil {
 		return fmt.Errorf("序列化状态失败: %w", err)
 	}
 
 	tmpFile := s.statPath + ".tmp"
-	if err := os.WriteFile(tmpFile, data, 0644); err != nil {
+	if err := writeFileSync(tmpFile, data, 0644); err != nil {
 		return fmt.Errorf("写入临时状态文件失败: %w", err)
 	}
 
 	if err := os.Rename(tmpFile, s.statPath); err != nil {
 		return fmt.Errorf("原子替换 state.json 失败: %w", err)
 	}
+	s.walGen = newGen
 	if err := os.Truncate(s.walPath, 0); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("清空状态增量日志失败: %w", err)
+		// 快照已带新代际号，残留旧 WAL 不会污染回放结果，留待下次快照重试清理
+		log.Printf("[存储警告] 清空状态增量日志失败，继续保留旧日志等待下次快照清理: %v", err)
+		if info, statErr := os.Stat(s.walPath); statErr == nil {
+			s.walSize = info.Size()
+		}
+	} else {
+		s.walSize = 0
 	}
-	s.walSize = 0
 
 	return nil
 }
@@ -246,15 +297,18 @@ func (s *Store) AppendStateDelta(delta *StateDelta) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	line, err := json.Marshal(delta)
+	record := *delta
+	record.Gen = s.walGen
+	line, err := json.Marshal(&record)
 	if err != nil {
 		return fmt.Errorf("序列化状态增量失败: %w", err)
 	}
 	line = append(line, '\n')
-	if s.walSize > 0 {
+	beforeSize := s.walSize
+	if beforeSize > 0 {
 		if rf, err := os.Open(s.walPath); err == nil {
 			var last [1]byte
-			if _, err := rf.ReadAt(last[:], s.walSize-1); err == nil && last[0] != '\n' {
+			if _, err := rf.ReadAt(last[:], beforeSize-1); err == nil && last[0] != '\n' {
 				line = append([]byte{'\n'}, line...)
 			}
 			_ = rf.Close()
@@ -266,15 +320,35 @@ func (s *Store) AppendStateDelta(delta *StateDelta) error {
 		return fmt.Errorf("打开状态增量日志失败: %w", err)
 	}
 	n, writeErr := f.Write(line)
+	var syncErr error
+	if writeErr == nil {
+		syncErr = f.Sync()
+	}
 	closeErr := f.Close()
+
+	var errs []error
 	if writeErr != nil {
-		return fmt.Errorf("写入状态增量日志失败: %w", writeErr)
+		errs = append(errs, fmt.Errorf("写入状态增量日志失败: %w", writeErr))
+	}
+	if syncErr != nil {
+		errs = append(errs, fmt.Errorf("刷盘状态增量日志失败: %w", syncErr))
 	}
 	if closeErr != nil {
-		return fmt.Errorf("关闭状态增量日志失败: %w", closeErr)
+		errs = append(errs, fmt.Errorf("关闭状态增量日志失败: %w", closeErr))
 	}
-	if n != len(line) {
-		return fmt.Errorf("状态增量日志写入不完整: %d/%d", n, len(line))
+	if writeErr == nil && syncErr == nil && closeErr == nil && n != len(line) {
+		errs = append(errs, fmt.Errorf("状态增量日志写入不完整: %d/%d", n, len(line)))
+	}
+	if len(errs) > 0 {
+		// 回滚本次可能写入的半行，避免影响后续追加与回放
+		if truncErr := os.Truncate(s.walPath, beforeSize); truncErr != nil {
+			if info, statErr := os.Stat(s.walPath); statErr == nil {
+				s.walSize = info.Size()
+			}
+			return fmt.Errorf("%v（回滚不完整写入失败: %v）", errs[0], truncErr)
+		}
+		s.walSize = beforeSize
+		return errs[0]
 	}
 	s.walSize += int64(n)
 	return nil

@@ -90,7 +90,6 @@ func (p *Poller) Start(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
-			p.Flush()
 			log.Println("[监控] 收到停止信号，监控轮询已安全退出")
 			return
 		case <-ticker.C:
@@ -186,7 +185,8 @@ func (p *Poller) persistLocked(force bool, planDelta *storage.StateDelta) {
 	}
 	if p.store.StateLogSize() >= stateLogCompactBytes {
 		if err := p.store.SaveState(p.state); err != nil {
-			log.Printf("[监控警告] 压缩状态快照失败，继续使用增量日志: %v", err)
+			p.stateDirty = true
+			log.Printf("[监控警告] 压缩状态快照失败，将在下次轮询改为全量落盘: %v", err)
 		}
 	}
 }

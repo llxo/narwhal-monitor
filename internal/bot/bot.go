@@ -38,6 +38,7 @@ type Bot struct {
 	stopChan   chan struct{}
 	lastSendMu sync.Mutex
 	lastSend   map[int64]time.Time
+	workerWG   sync.WaitGroup
 }
 
 // Config 是 Bot 的配置结构
@@ -122,7 +123,11 @@ func NewBot(cfg Config, engine *filter.Engine, apiClient *api.Client) (*Bot, err
 		stopChan:  make(chan struct{}),
 		lastSend:  make(map[int64]time.Time),
 	}
-	go bInstance.runPushWorker()
+	bInstance.workerWG.Add(1)
+	go func() {
+		defer bInstance.workerWG.Done()
+		bInstance.runPushWorker()
+	}()
 	return bInstance, nil
 }
 
@@ -145,6 +150,7 @@ func (b *Bot) Stop() {
 		close(b.stopChan)
 	}
 	b.teleBot.Stop()
+	b.workerWG.Wait()
 }
 
 // parseFloodWait 解析 Telegram 返回的 429 Flood Wait 冷却秒数
