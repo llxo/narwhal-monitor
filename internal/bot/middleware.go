@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	tele "gopkg.in/telebot.v3"
+	tele "gopkg.in/telebot.v4"
 )
 
 // LoggingMiddleware 全局交互审计日志中间件
@@ -52,8 +52,8 @@ func (h *Handler) LoggingMiddleware(next tele.HandlerFunc) tele.HandlerFunc {
 					return nil
 				}
 				myUsername := ""
-				if c.Bot() != nil && c.Bot().Me != nil {
-					myUsername = c.Bot().Me.Username
+				if bot, ok := c.Bot().(*tele.Bot); ok && bot.Me != nil {
+					myUsername = bot.Me.Username
 				}
 				if isCommandForOtherBot(text, myUsername) {
 					return nil
@@ -342,7 +342,7 @@ func (h *Handler) isAdmin(c tele.Context) bool {
 }
 
 // isGroupAdmin 校验指定用户是否为群管理员（带 2 分钟本地内存缓存与网络容灾降级）
-func (h *Handler) isGroupAdmin(b *tele.Bot, chat *tele.Chat, userID int64) (bool, error) {
+func (h *Handler) isGroupAdmin(b tele.API, chat *tele.Chat, userID int64) (bool, error) {
 	if b == nil || chat == nil {
 		return false, fmt.Errorf("bot or chat is nil")
 	}
@@ -388,4 +388,3 @@ func (h *Handler) isGroupAdmin(b *tele.Bot, chat *tele.Chat, userID int64) (bool
 	_, ok := newMap[userID]
 	return ok, nil
 }
-

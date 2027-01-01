@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	tele "gopkg.in/telebot.v3"
+	tele "gopkg.in/telebot.v4"
 
 	"narwhal-monitor/internal/api"
 	"narwhal-monitor/internal/filter"
@@ -61,7 +61,7 @@ func NewHandler(engine *filter.Engine, apiClient *api.Client, adminID int64) *Ha
 }
 
 // scheduleAutoDelete 为指定消息安排或刷新定时静音自毁
-func (h *Handler) scheduleAutoDelete(b *tele.Bot, msg *tele.Message, d time.Duration) {
+func (h *Handler) scheduleAutoDelete(b tele.API, msg *tele.Message, d time.Duration) {
 	if b == nil || msg == nil || msg.Chat == nil || d <= 0 {
 		return
 	}
@@ -122,8 +122,8 @@ func getCommandArgs(c tele.Context) []string {
 	}
 
 	myUsername := ""
-	if c.Bot() != nil && c.Bot().Me != nil {
-		myUsername = strings.ToLower(c.Bot().Me.Username)
+	if bot, ok := c.Bot().(*tele.Bot); ok && bot.Me != nil {
+		myUsername = strings.ToLower(bot.Me.Username)
 	}
 
 	result := make([]string, 0, len(rawFields))
@@ -261,7 +261,7 @@ func (h *Handler) RegisterRoutes(b *tele.Bot) {
 	})
 }
 
-func (h *Handler) registerAdminCommands(b *tele.Bot, adminID int64) {
+func (h *Handler) registerAdminCommands(b tele.API, adminID int64) {
 	if adminID == 0 {
 		return
 	}

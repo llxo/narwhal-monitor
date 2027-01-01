@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	tele "gopkg.in/telebot.v3"
+	tele "gopkg.in/telebot.v4"
 
 	"narwhal-monitor/internal/filter"
 )
@@ -115,7 +115,7 @@ func GetRegionName(code string) string {
 }
 
 // BuildMenuKeyboard 构建内联可视化主设置菜单 (3x3 核心大区)
-func BuildMenuKeyboard(b *tele.Bot, cfg filter.ChatConfig) *tele.ReplyMarkup {
+func BuildMenuKeyboard(b tele.API, cfg filter.ChatConfig) *tele.ReplyMarkup {
 	menu := &tele.ReplyMarkup{}
 
 	// 1. 核心常用地区按钮行 (9 个分 3 行，每行 3 个)
@@ -208,7 +208,7 @@ func BuildMenuKeyboard(b *tele.Bot, cfg filter.ChatConfig) *tele.ReplyMarkup {
 }
 
 // BuildRareRegionsKeyboard 构建二级冷门地区扁平菜单 (顶部一键全开/全清，3列排布)
-func BuildRareRegionsKeyboard(b *tele.Bot, cfg filter.ChatConfig) *tele.ReplyMarkup {
+func BuildRareRegionsKeyboard(b tele.API, cfg filter.ChatConfig) *tele.ReplyMarkup {
 	menu := &tele.ReplyMarkup{}
 	var rows []tele.Row
 

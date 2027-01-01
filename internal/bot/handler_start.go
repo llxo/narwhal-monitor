@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	tele "gopkg.in/telebot.v3"
+	tele "gopkg.in/telebot.v4"
 )
 
 // HandleStart /start 命令欢迎与向导引导（根据用户身份权限自适应渲染）

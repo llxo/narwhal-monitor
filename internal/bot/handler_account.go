@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	tele "gopkg.in/telebot.v3"
+	tele "gopkg.in/telebot.v4"
 )
 
 // HandleRegister /register 快速登记加入游客体验模式
